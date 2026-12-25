@@ -1,0 +1,23 @@
+services:
+  resolve:
+    build: .
+    init: true
+    environment:
+      RESOLVE_PUBLIC_ORIGIN: ${RESOLVE_PUBLIC_ORIGIN:-http://localhost:8000}
+      RESOLVE_DEMO: ${RESOLVE_DEMO:-0}
+      RESOLVE_SIGNUP: ${RESOLVE_SIGNUP:-0}
+    ports:
+      - "${RESOLVE_BIND_HOST:-127.0.0.1}:${RESOLVE_PORT:-8000}:8000"
+    volumes:
+      - resolve-data:/app/data
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=32m
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    restart: unless-stopped
+
+volumes:
+  resolve-data:

@@ -1,0 +1,35 @@
+# Local credentials and runtime state
+.env
+.env.*
+!.env.example
+*.sqlite
+*.sqlite3
+*.sqlite-shm
+*.sqlite-wal
+*.sqlite3-shm
+*.sqlite3-wal
+*.db
+*.db-shm
+*.db-wal
+/data/
+
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Frontend and browser builds
+node_modules/
+frontend/dist/
+test-results/
+playwright-report/
+artifacts/
+*.log
+
+# Editors and OS metadata
+.DS_Store
+.idea/
+.vscode/
