@@ -40,9 +40,13 @@ jobs:
       - name: Docker build and readiness
         run: |
           docker build --tag resolve:ci .
-          docker run --rm --detach --name resolve-ci \
+          docker run --detach --name resolve-ci \
             -e RESOLVE_PUBLIC_ORIGIN=http://localhost:8000 \
             -p 127.0.0.1:8000:8000 resolve:ci
-          trap 'docker logs resolve-ci; docker stop resolve-ci' EXIT
-          curl --fail --retry 20 --retry-connrefused --retry-delay 1 http://localhost:8000/api/ready
-          curl --fail -s http://localhost:8000/ | grep -q '<title>'
+          trap 'docker logs resolve-ci; docker rm -f resolve-ci' EXIT
+          # Port forwarding can accept a connection before Uvicorn is listening;
+          # retry connection resets as well as refused connections, then fail closed.
+          curl --fail --show-error --silent --retry 30 --retry-all-errors --retry-delay 1 \
+            --connect-timeout 2 --max-time 5 http://localhost:8000/api/ready
+          test "$(docker inspect -f '{{.State.Running}}' resolve-ci)" = true
+          curl --fail --show-error --silent --max-time 5 http://localhost:8000/ | grep -q '<title>'
