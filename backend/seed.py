@@ -126,6 +126,9 @@ TICKETS = [
 
 def seed_demo(conn: psycopg.Connection, organization_id: str, user_id: str) -> None:
     base = datetime.now(timezone.utc)
+    conn.execute("""INSERT INTO workspace_rules VALUES
+        (%s,'{"dependencies":[["checkout","payments"],["payments","redis"],["redis","network"]]}')
+        ON CONFLICT DO NOTHING""", (organization_id,))
     for i, (title, kind, source, content) in enumerate(DOCUMENTS):
         doc_id = new_id()
         time = (base - timedelta(days=i + 1)).isoformat(timespec="microseconds")
@@ -136,7 +139,7 @@ def seed_demo(conn: psycopg.Connection, organization_id: str, user_id: str) -> N
         )
         index_document(conn, doc_id, title, content)
     for i, (title, description, severity, status, assignee) in enumerate(TICKETS):
-        time = (base - timedelta(minutes=5 + i * 31)).isoformat(timespec="microseconds")
+        time = (base - timedelta(days=i, minutes=5 + i * 31)).isoformat(timespec="microseconds")
         ticket_id = new_id()
         conn.execute(
             """INSERT INTO tickets (id,organization_id,title,description,severity,status,assignee,created_at,updated_at)
@@ -149,7 +152,7 @@ def seed_demo(conn: psycopg.Connection, organization_id: str, user_id: str) -> N
             (new_id(), organization_id, user_id, "ticket.created", "ticket", ticket_id, "Synthetic demo ticket.", time),
         )
         if status == "resolved":
-            end = (base - timedelta(minutes=5 + i * 31 - 23)).isoformat(timespec="microseconds")
+            end = (base - timedelta(days=i, minutes=5 + i * 31 - 23)).isoformat(timespec="microseconds")
             conn.execute("UPDATE tickets SET resolved_at=%s WHERE id=%s", (end, ticket_id))
         if i == 0:
             conn.execute(

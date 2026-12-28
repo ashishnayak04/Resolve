@@ -1028,6 +1028,11 @@ def create_app(
         with db.connect() as conn:
             return _read_audit(conn, user["organization_id"], limit, offset)
 
+    @api.get("/notifications")
+    def notifications(user: Reader):
+        with db.connect() as conn:
+            return reports.alerts(conn, user["organization_id"])
+
     @api.get("/intelligence")
     def intelligence_report(user: Reader):
         with db.connect() as conn:
@@ -1036,6 +1041,10 @@ def create_app(
     @api.put("/workspace/rules")
     def save_rules(payload: Rules, user: Admin):
         org = user["organization_id"]
+        if any(a == b for a, b in payload.dependencies):
+            raise HTTPException(422, "A service cannot depend on itself.")
+        if any(not (r.assign_to or r.escalate or r.notify) for r in payload.workflows):
+            raise HTTPException(422, "Choose at least one action per rule.")
         if bool(payload.match) != bool(payload.assign_to or payload.escalate):
             raise HTTPException(422, "Provide both a match phrase and an action, or clear both to disable routing.")
         with db.connect(write=True) as conn:

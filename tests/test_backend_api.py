@@ -143,6 +143,23 @@ class ResolveApiTest(unittest.TestCase):
         self.assertEqual(other.post(path + "/attempt", json=payload).status_code, 404)
         self.assertEqual(other.post(path + "/timeline", json=event).status_code, 404)
 
+    def test_ordered_workflows_alerts_and_daily_activity(self):
+        self.register()
+        rules = [{"phrase":"checkout", "also":"unreachable", "severity":"medium", "notify":True},
+                 {"phrase":"checkout", "assign_to":"Fallback"}]
+        path = "/api/workspace/rules"
+        self.assertEqual(self.client.put(path,json={"dependencies":[["api","api"]]}).status_code,422)
+        self.assertEqual(self.client.put(path,json={"workflows":rules}).status_code,200)
+        item = self.client.post("/api/tickets",json={**TICKET,"severity":"medium"}).json()
+        self.assertIsNone(item["assignee"])
+        self.assertEqual(self.client.get("/api/notifications").json()[0]["id"],item["id"])
+        self.client.patch("/api/tickets/"+item["id"],json={"status":"resolved"})
+        self.assertEqual(self.client.get("/api/notifications").json(),[])
+        self.assertEqual(self.create_ticket()["assignee"],"Fallback")
+        days = self.client.get("/api/intelligence").json()["trends"]
+        self.assertEqual(len(days),84)
+        self.assertEqual(sum(day["opened"] for day in days),2)
+
     def test_reporting_and_routing(self):
         self.register()
         policy = {"match": "REDIS_CONN_TIMEOUT", "assign_to": "Cache team", "escalate": True,

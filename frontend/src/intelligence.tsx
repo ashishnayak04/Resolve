@@ -5,8 +5,11 @@ import { shortDate } from './types'
 import './intelligence.css'
 
 type Incident = { id: string; title: string; status: string; created_at: string; codes: string[] }
-type Policy = { match: string; assign_to: string; escalate: boolean; hourly_cost: number; currency: string; baseline_minutes: number; sla_hours: number }
+type Workflow = { phrase: string; also: string; severity: string; assign_to: string; escalate: boolean; notify: boolean }
+type Day = {date:string; opened:number; resolved:number; attempts:number; worked:number}
+type Policy = { workflows: Workflow[]; dependencies: [string,string][]; match: string; assign_to: string; escalate: boolean; hourly_cost: number; currency: string; baseline_minutes: number; sla_hours: number }
 type Report = {
+  trends: Day[]
   policy: Policy
   metrics: { total: number; resolved: number; mttr: number | null; within_sla: number; repeats: number; attempts: number; worked: number; minutes: number; cost: number | null; saved: number | null; first_contact: number; attempted_tickets: number; cited: number }
   groups: { key: string; week: number; previous: number; forecast: number; repeat_chance: number; change_mentions: number; surge: boolean; tickets: Incident[] }[]
@@ -84,6 +87,57 @@ function Graph({ data }: { data: Report }) {
     </div>
   </section>
 }
+function Dependencies({data}: {data:Report}) {
+  const links = data.policy.dependencies
+  const names = Array.from(new Set(links.flat())).sort()
+  const [root,select] = useState('')
+  const service = names.includes(root) ? root : names[0]
+  function paths(reverse:boolean) {
+    const seen = new Set([service])
+    const queue = [[service]]
+    for (const path of queue) {
+      for (const pair of links) {
+        const [from,to] = reverse ? [pair[1],pair[0]] : pair
+        if (from === path[path.length-1] && !seen.has(to)) {
+          seen.add(to)
+          queue.push([...path,to])
+        }
+      }
+    }
+    return queue.slice(1)
+  }
+  return <section className="surface trace"><h2>Service dependencies</h2>
+    <p>Each arrow points to a required service. Edit connections in Rules. Open tickets are matched by component name and do not establish causality.</p>
+    {service && <><Field label="Investigate service"><select value={service} onChange={e=>select(e.target.value)}>{names.map(n=><option key={n}>{n}</option>)}</select></Field>
+    {[true,false].map(reverse=><div key={String(reverse)}><h3>{reverse?'Potentially affected services':'Required services'}</h3>
+      {!paths(reverse).length && <p>No connections recorded in this direction.</p>}
+      {paths(reverse).map(path=>{
+        const name=path[path.length-1]
+        const active=data.components.find(c=>c.name.toLowerCase()===name)?.tickets.filter(t=>['open','in_progress'].includes(t.status)) || []
+        return <details key={name}><summary>{(reverse?[...path].reverse():path).join(' \u2192 ')} ({active.length} active)</summary><Rows tickets={active}/>{!active.length && <p>No matching active tickets.</p>}</details>
+      })}</div>)}</>}
+  </section>
+}
+
+function Trends({days}:{days:Day[]}) {
+  const [range,setRange]=useState(7)
+  const [index,inspect]=useState(6)
+  const rows=days.slice(-range)
+  const day=rows[index]
+  const peak=Math.max(1,...rows.flatMap(d=>[d.opened,d.resolved]))
+  const csv=['date_utc,opened,resolved,attempts,worked',...rows.map(d=>[d.date,d.opened,d.resolved,d.attempts,d.worked].join(','))].join('\r\n')
+  return <section className="surface trend"><h2>Ticket activity</h2>
+    <div className="trend-tools"><select aria-label="Reporting period" value={range} onChange={e=>{setRange(+e.target.value); inspect(+e.target.value-1)}}>
+      {[7,28,84].map(n=><option key={n} value={n}>Last {n} days</option>)}</select>
+    <a className="button" download={'resolve-'+range+'-days.csv'} href={'data:text/csv;charset=utf-8,'+encodeURIComponent(csv)}>Download CSV</a></div>
+    <p>Daily volume (UTC) &middot; Scale 0 to {peak}</p>
+    <div className="bars">{rows.map((d,i)=><button key={d.date} aria-pressed={index===i} aria-label={d.date+' opened '+d.opened+' resolved '+d.resolved} onFocus={()=>inspect(i)} onMouseEnter={()=>inspect(i)} onClick={()=>inspect(i)}>
+      <i style={{height:100*d.opened/peak+'%'}}/><i style={{height:100*d.resolved/peak+'%'}}/></button>)}</div>
+    <div className="dates"><span>{rows[0].date}</span>{rows[range-1].date}</div>
+    <p><strong>{day.date}</strong> &middot; <b>{day.opened} opened</b> &middot; <b>{day.resolved} resolved</b> &middot; {day.worked} of {day.attempts} attempts worked</p>
+  </section>
+}
+
 function Impact({ data }: { data: Report }) {
   const m = data.metrics
   const figures = [
@@ -96,18 +150,22 @@ function Impact({ data }: { data: Report }) {
     ['Recorded effort', m.minutes + ' min', m.cost === null ? 'Set hourly cost to estimate spend' : data.policy.currency + ' ' + m.cost + ' estimated spend'],
     ['Estimated hours saved', m.saved === null ? '—' : (m.saved / 60).toFixed(2), data.policy.baseline_minutes ? 'Compared with ' + data.policy.baseline_minutes + ' min per successful ticket' : 'Set baseline minutes in Rules'],
   ]
-  return <><div className="figures">{figures.map(([label,value,note]) => <div className="surface" key={label}>{label}<strong>{value}</strong><small>{note}</small></div>)}</div>
+  return <><Trends days={data.trends}/><div className="figures">{figures.map(([label,value,note]) => <div className="surface" key={label}>{label}<strong>{value}</strong><small>{note}</small></div>)}</div>
     <div className="insight-grid"><section className="surface"><h2>By current assignee</h2>{Object.entries(data.teams).map(([name,t]) => <div key={name} className="insight-row"><span>{name}<small>{t.minutes} recorded minutes</small></span><b>{t.resolved} / {t.tickets} resolved</b></div>)}</section>
     <section className="surface"><h2>Fix outcomes by environment</h2>{Object.entries(data.environments).map(([name,e]) => <div className="insight-row" key={name}><span>{name}</span><b>{e.wins} / {e.attempts} worked</b></div>)}<p>Record outcomes after trying a cited fix. Estimates reflect reported effort only. A dash indicates missing data.</p></section></div></>
 }
 function RuleEditor({ policy, close, saved }: { policy: Policy; close: () => void; saved: () => void }) {
+  const blank = {phrase:'',also:'',severity:'',assign_to:'',escalate:false,notify:false}
+  const [rules,update]=useState<Workflow[]>(policy.workflows.length ? policy.workflows : policy.match ? [{...blank,phrase:policy.match,assign_to:policy.assign_to,escalate:policy.escalate}] : [])
+  const [edges,edit]=useState(policy.dependencies.map(pair=>pair.join(' -> ')).join('\n'))
+  function change(i:number,patch:Partial<Workflow>) {update(rules.map((r,j)=>j===i?{...r,...patch}:r))}
   const [error,setError] = useState('')
   const [busy,setBusy] = useState(false)
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     const fields = Object.fromEntries(new FormData(event.currentTarget))
     setBusy(true)
-    try { await api('/workspace/rules', { method: 'PUT', body: { ...fields, escalate: !!fields.escalate } }); saved() }
+    try { await api('/workspace/rules', { method: 'PUT', body: { ...fields, workflows:rules, dependencies:edges.toLowerCase().split('\n').filter(line=>line.trim()).map(line=>line.split('->').map(n=>n.trim())) } }); saved() }
     catch(err) { setError(errorMessage(err)) } finally { setBusy(false) }
   }
   return <Modal title="Workspace rules" description="Apply these targets to reports. Routing applies only to new tickets." onClose={close}>
@@ -118,9 +176,18 @@ function RuleEditor({ policy, close, saved }: { policy: Policy; close: () => voi
         <Field label="Hourly cost"><input type="number" name="hourly_cost" min={0} max={1000000} required defaultValue={policy.hourly_cost} /></Field>
         <Field label="Currency"><select name="currency" defaultValue={policy.currency}>{['INR','USD','EUR','GBP'].map(c => <option key={c}>{c}</option>)}</select></Field>
       </div>
-      <Field label="If title or description contains" note="Clear the phrase and actions to disable the rule."><input name="match" maxLength={80} defaultValue={policy.match} placeholder="REDIS_CONN_TIMEOUT" /></Field>
-      <Field label="Assign unowned tickets to"><input name="assign_to" maxLength={120} defaultValue={policy.assign_to} placeholder="Infrastructure team" /></Field>
-      <label className="confirm-fix"><input type="checkbox" name="escalate" defaultChecked={policy.escalate} />Raise matching tickets to critical</label>
+      <Field label="Service dependencies" note="One per line. Use lowercase names, for example checkout -> redis."><textarea rows={3} value={edges} onChange={e=>edit(e.target.value)}/></Field>
+      <h3>Routing rules</h3><small>The first rule matching all conditions wins. Choose at least one action.</small>
+      {rules.map((r,i)=><fieldset className="routing" key={i}><legend>Rule {i+1}</legend>
+        <Field label="Contains"><input required maxLength={80} value={r.phrase} onChange={e=>change(i,{phrase:e.target.value})}/></Field>
+        <Field label="Also contains (optional)"><input maxLength={80} value={r.also} onChange={e=>change(i,{also:e.target.value})}/></Field>
+        <Field label="Severity"><select value={r.severity} onChange={e=>change(i,{severity:e.target.value})}><option value="">Any</option>{['low','medium','high','critical'].map(v=><option key={v}>{v}</option>)}</select></Field>
+        <Field label="Assign unowned tickets to"><input maxLength={120} value={r.assign_to} onChange={e=>change(i,{assign_to:e.target.value})}/></Field>
+        <label className="confirm-fix"><input type="checkbox" checked={r.escalate} onChange={e=>change(i,{escalate:e.target.checked})}/>Raise to critical</label>
+        <label className="confirm-fix"><input type="checkbox" checked={r.notify} onChange={e=>change(i,{notify:e.target.checked})}/>Notify workspace</label>
+        <button type="button" className="text-button" onClick={()=>update(rules.filter((_,j)=>j!==i))}>Remove rule</button>
+      </fieldset>)}
+      <button className="button" type="button" disabled={rules.length>=10} onClick={()=>update([...rules,blank])}>Add rule</button>
       <ErrorBanner message={error} /><button className="button primary" disabled={busy}>Save rules</button>
     </form>
   </Modal>
@@ -132,9 +199,10 @@ export function Intelligence({ admin }: { admin: boolean }) {
   const data = report.data
   return <div className="page-wrap"><PageHead label="WORKSPACE / INSIGHTS" title="Intelligence" description="Trace repeat incidents and see which fixes worked across this workspace." action={<div className="header-actions"><button className="button secondary" onClick={report.reload}>Refresh</button>{admin && <button className="button primary" onClick={() => setEditing(true)}>Rules</button>}</div>} />
     <ErrorBanner message={report.error} retry={report.reload} />{report.pending && <Loading label="Comparing incidents" />}
-    {data && <><div className="insight-tabs">{['Patterns','Knowledge graph','Source health','Impact'].map(name => <button aria-pressed={tab === name} key={name} onClick={() => setTab(name)}>{name}</button>)}</div>
+    {data && <><div className="insight-tabs">{['Patterns','Knowledge graph','Dependencies','Source health','Impact'].map(name => <button aria-pressed={tab === name} key={name} onClick={() => setTab(name)}>{name}</button>)}</div>
       {tab === 'Patterns' && <Patterns data={data} />}
       {tab === 'Knowledge graph' && <Graph data={data} />}
+      {tab === 'Dependencies' && <Dependencies data={data}/>}
       {tab === 'Source health' && <section className="surface"><h2>Source health</h2><p>Review possible conflicts, duplication and age. Outcomes show confirmed attempts only.</p>
         {!data.sources.length && <a className="text-button" href="#/knowledge">Add your first source</a>}
         {data.sources.map(d => <a className="insight-row" key={d.id} href={'#/knowledge/' + d.id}><span>{d.title}<small>{d.reasons.join(' / ') || 'No flags'}</small></span><b>{d.wins + d.losses ? d.wins + ' / ' + (d.wins + d.losses) + ' worked' : 'No attempts'}</b></a>)}</section>}

@@ -152,3 +152,5 @@ CREATE TABLE IF NOT EXISTS workspace_rules (
     organization_id TEXT PRIMARY KEY REFERENCES organizations(id) ON DELETE CASCADE,
     settings JSONB NOT NULL
 );
+
+ALTER TABLE tickets ADD COLUMN IF NOT EXISTS rule_alert BOOLEAN NOT NULL DEFAULT false;

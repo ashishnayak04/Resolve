@@ -1,7 +1,7 @@
 """Workspace reports. Estimates use explicit assumptions, measured data stays separate."""
 
 from collections import defaultdict
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from statistics import mean
 import re
 
@@ -17,18 +17,52 @@ def rules(conn, org):
 
 def route(conn, org, ticket_id, title, description):
     policy = rules(conn, org)
-    if not policy.match or policy.match.casefold() not in (title + "\n" + description).casefold():
-        return False
-    if not (policy.assign_to or policy.escalate):
-        return False
+    text = (title + "\n" + description).casefold()
+    severity = conn.execute("SELECT severity FROM tickets WHERE id=%s AND organization_id=%s",
+                            (ticket_id, org)).fetchone()["severity"]
+    for rule in policy.workflows:
+        if (rule.phrase.casefold() in text and rule.also.casefold() in text
+                and rule.severity in ("", severity)):
+            break
+    else:
+        if policy.workflows or not policy.match or policy.match.casefold() not in text:
+            return False
+        rule = policy
     changed = conn.execute(
         """UPDATE tickets SET assignee=coalesce(assignee, nullif(%s,'')),
-           severity=CASE WHEN %s THEN 'critical' ELSE severity END
+           severity=CASE WHEN %s THEN 'critical' ELSE severity END, rule_alert=%s
            WHERE id=%s AND organization_id=%s AND status IN ('open','in_progress')
-           AND ((assignee IS NULL AND %s <> '') OR (%s AND severity <> 'critical'))""",
-        (policy.assign_to, policy.escalate, ticket_id, org, policy.assign_to, policy.escalate),
+           AND ((assignee IS NULL AND %s <> '') OR (%s AND severity <> 'critical') OR %s)""",
+        (rule.assign_to, rule.escalate, getattr(rule, "notify", False), ticket_id, org,
+         rule.assign_to, rule.escalate, getattr(rule, "notify", False)),
     )
     return bool(changed.rowcount)
+
+
+def alerts(conn, org):
+    cutoff = datetime.now(timezone.utc) - timedelta(hours=rules(conn, org).sla_hours)
+    return conn.execute(
+        """SELECT id,title,rule_alert,severity='critical' AS critical,created_at::timestamptz < %s AS overdue
+           FROM tickets WHERE organization_id=%s AND status IN ('open','in_progress')
+           AND (rule_alert OR severity='critical' OR created_at::timestamptz < %s)
+           ORDER BY critical DESC,created_at LIMIT 100""", (cutoff, org, cutoff)
+    ).fetchall()
+
+
+def trends(tickets, attempts, now):
+    days = {(now.date() - timedelta(days=i)).isoformat(): dict(opened=0, resolved=0, attempts=0, worked=0)
+            for i in reversed(range(84))}
+    for ticket in tickets:
+        for field, metric in (("created_at", "opened"), ("resolved_at", "resolved")):
+            day = (ticket[field] or "")[:10]
+            if day in days:
+                days[day][metric] += 1
+    for attempt in attempts:
+        day = attempt["recorded_at"][:10]
+        if day in days:
+            days[day]["attempts"] += 1
+            days[day]["worked"] += int(attempt["worked"])
+    return [{"date": day, **counts} for day, counts in days.items()]
 
 
 def health(rows, now):
@@ -118,7 +152,7 @@ def report(conn, org):
     saved = sum(policy.baseline_minutes - sum(a["minutes"] for a in items)
                 for items in outcomes.values() if any(a["worked"] for a in items))
     return {
-        "policy": policy.model_dump(), "groups": groups, "sources": health(docs, now),
+        "trends": trends(tickets, attempts, now), "policy": policy.model_dump(), "groups": groups, "sources": health(docs, now),
         "components": [{"name": k, "tickets": services[k]} for k in sorted(services, key=lambda k: (-len(services[k]), k))],
         "links": links, "gaps": gaps, "overdue": overdue, "teams": teams, "environments": environments,
         "metrics": {

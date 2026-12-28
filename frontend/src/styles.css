@@ -407,3 +407,23 @@ input:focus-visible, select:focus-visible, textarea:focus-visible, .search-field
   .overview-insights { display: contents; }
   .overview-insights .fix-counts { grid-row: 1; }
 }
+
+.sidebar nav a[aria-current=page] {box-shadow:inset 3px 0 #148274}
+.surface {box-shadow:0 2px 5px #112d4805,0 8px 22px #112d4804}
+.button:focus-visible, a:focus-visible, summary:focus-visible, button:focus-visible {outline:3px solid #346bcc;outline-offset:2px}
+.alerts {position:relative}
+.alerts b {position:absolute;right:-4px;top:-6px;background:#a43327;color:white;font-size:10px;line-height:16px;min-width:16px;border-radius:10px;padding:0 3px}
+.trace,.trend,.routing {padding:20px;display:grid;gap:14px;min-width:0}
+.routing {border:1px solid var(--line);border-radius:10px}
+.trace summary {padding:12px 0;cursor:pointer;color:#12665e;overflow-wrap:anywhere}
+.trace details {border-top:1px solid var(--line)}
+.trend-tools,.dates {display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.trend-tools select {width:auto}
+.bars {display:flex;height:126px;background:repeating-linear-gradient(to top,#e7edf2 0 1px,transparent 1px 25%)}
+.bars button {flex:1;min-width:0;border:0;background:transparent;display:flex;justify-content:center;align-items:end;padding:0;cursor:pointer}
+.bars button[aria-pressed=true] {background:#dbe8ff88}
+.bars i {width:40%;max-width:22px;background:#087568;border-radius:3px 3px 0 0}
+.bars i+i {background:#5853b3}
+.trend b {color:#087568}
+.trend b+b {color:#5853b3}
+.dates {font-size:12px;color:#566479}

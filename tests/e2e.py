@@ -228,7 +228,17 @@ def demo_workflow(page: Page) -> None:
     modal.get_by_role("button", name="Save rules").click()
     page.get_by_role("button", name="Impact", exact=True).click()
     expect(page.get_by_text("INR 50 estimated spend")).to_be_visible()
+    page.get_by_label("Reporting period").select_option("28")
+    with page.expect_download() as export:
+        page.get_by_text("Download CSV").click()
+    assert len(export.value.path().read_text().splitlines()) == 29
     screenshot(page, "12-impact")
+    page.get_by_role("button", name="Dependencies", exact=True).click()
+    page.get_by_label("Investigate service").select_option("redis")
+    expect(page.locator("summary").filter(has_text="checkout").first).to_be_visible()
+    page.get_by_role("button", name="Active alerts").click()
+    expect(modal.get_by_text("Overdue", exact=False).first).to_be_visible()
+    page.keyboard.press("Escape")
     page.get_by_role("link", name="Settings", exact=True).click()
     page.get_by_label("Import from").select_option("GitHub")
     page.get_by_label("JSON payload").fill('{"id":77,"title":"Checkout certificate expired","body":"Replace staging certificate"}')

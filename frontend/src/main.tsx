@@ -99,7 +99,7 @@ function App() {
     <div className="app-shell">
       <header className="topbar">
         <div className="topbar-left"><button className="icon-button mobile-menu" type="button" aria-label="Open navigation" aria-expanded={mobileNav} onClick={() => setMobileNav(v => !v)}><Icon name="menu" /></button><span className="top-workspace">{user.organization}</span><Icon name="chevron" size={12} /><b>{nav.find(item => item.page === p)?.label}</b></div>
-        <div className="topbar-actions"><button className="button global-search" onClick={() => setSearch(true)}><Icon name="search" size={16} /><span>Search evidence</span><kbd>Ctrl K</kbd></button>{canWrite && <button className="button primary" onClick={() => setNewTicket(true)}><Icon name="plus" size={17} /><span>New ticket</span></button>}</div>
+        <div className="topbar-actions"><Alerts /><button className="button global-search" onClick={() => setSearch(true)}><Icon name="search" size={16} /><span>Search evidence</span><kbd>Ctrl K</kbd></button>{canWrite && <button className="button primary" onClick={() => setNewTicket(true)}><Icon name="plus" size={17} /><span>New ticket</span></button>}</div>
       </header>
       <main tabIndex={-1} id="main-content" className={'main ' + p}>
         {p === 'overview' && <Overview demo={user.is_demo} canWrite={canWrite} newTicket={() => setNewTicket(true)} />}
@@ -167,3 +167,22 @@ function Auth({ onAuth, initialError, invite }: { onAuth: (user: User) => void; 
   </main>
 }
 createRoot(document.getElementById('root')!).render(<StrictMode><App /></StrictMode>)
+
+function Alerts() {
+  const [open,show]=useState(false)
+  const {data,error,reload}=useResource<{id:string;title:string;critical:boolean;overdue:boolean;rule_alert:boolean}[]>('/notifications')
+  useEffect(()=>{
+    const refresh=()=>{if(!document.hidden) reload()}
+    const timer=setInterval(refresh,30000)
+    window.addEventListener('focus',refresh)
+    return ()=>{clearInterval(timer);window.removeEventListener('focus',refresh)}
+  },[reload])
+  return <><button className="button alerts" aria-label="Active alerts" onClick={()=>{reload();show(true)}}>
+    <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true"><path d="M5 10a7 7 0 0 1 14 0v4l2 4H3l2-4zM10 21h4"/></svg>
+    {(error || !!data?.length) && <b>{error?'!':data?.length===100?'99+':data?.length}</b>}</button>
+    {open && <Modal title="Active alerts" description="Critical, overdue and rule-flagged tickets. Refreshes every 30 seconds while visible. Showing up to 100." onClose={()=>show(false)}>
+      <ErrorBanner message={error} retry={reload}/>
+      {data?.length===0 && <p>No active alerts.</p>}
+      {data?.map(a=><a key={a.id} className="insight-row" href={'#/tickets/'+a.id} onClick={()=>show(false)}><span>{a.title}<small>{[a.critical && 'Critical',a.overdue && 'Overdue',a.rule_alert && 'Routing rule'].filter(Boolean).join(' / ')}</small></span></a>)}
+    </Modal>}</>
+}

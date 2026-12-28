@@ -158,7 +158,21 @@ class IncidentEvent(BaseModel):
     detail: Annotated[str, StringConstraints(strip_whitespace=True, min_length=3, max_length=500)]
     occurred_at: AwareDatetime
 
+class Workflow(BaseModel):
+    phrase: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)]
+    also: Annotated[str, StringConstraints(strip_whitespace=True, max_length=80)] = ""
+    severity: Literal["", "low", "medium", "high", "critical"] = ""
+    assign_to: Annotated[str, StringConstraints(strip_whitespace=True, max_length=120)] = ""
+    escalate: bool = False
+    notify: bool = False
+
+
+Service = Annotated[str, StringConstraints(strip_whitespace=True, pattern=r"^[a-z0-9][a-z0-9_.-]{0,62}$")]
+
+
 class Rules(BaseModel):
+    dependencies: list[tuple[Service, Service]] = Field(default_factory=list, max_length=60)
+    workflows: list[Workflow] = Field(default_factory=list, max_length=10)
     sla_hours: Annotated[int, Field(ge=1, le=8760)] = 24
     hourly_cost: Annotated[int, Field(ge=0, le=1000000)] = 0
     currency: Literal["INR", "USD", "EUR", "GBP"] = "INR"
