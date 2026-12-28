@@ -116,6 +116,29 @@ class ResolveApiTest(unittest.TestCase):
         self.assertTrue(self.client.post("/api/search", json={"query": FIX["title"]}).json()["abstained"])
         self.assertFalse(self.client.post("/api/search", json={"query": "thermal printer jam"}).json()["abstained"])
 
+    def test_outcomes_and_incident_history(self):
+        self.register()
+        doc = self.create_doc()
+        ticket = self.create_ticket()
+        second = self.create_ticket()
+        path = "/api/tickets/" + ticket["id"]
+        payload = {"document_id": doc["id"], "worked": True, "minutes": 24, "first_contact": True}
+        self.assertEqual(self.client.post(path + "/attempt", json=payload).status_code, 409)
+        self.assertFalse(self.client.post(path + "/analyze").json()["abstained"])
+        self.assertEqual(self.client.post(path + "/attempt", json=payload).status_code, 200)
+        self.assertEqual(self.client.post(path + "/attempt", json=payload | {"minutes": 21}).status_code, 200)
+        event = {"category": "deployment", "occurred_at": "2025-10-12T13:00:00Z", "detail": "Version 12"}
+        self.assertEqual(self.client.post(path + "/timeline", json=event).status_code, 201)
+        history = self.client.get(path + "/history").json()
+        self.assertEqual(history["similar"][0]["id"], second["id"])
+        self.assertEqual(history["events"][0]["category"], "deployment")
+        self.assertEqual([a["minutes"] for a in history["attempts"]], [21])
+        other = self.make_client()
+        self.register(other, username="outside")
+        self.assertEqual(other.get(path + "/history").status_code, 404)
+        self.assertEqual(other.post(path + "/attempt", json=payload).status_code, 404)
+        self.assertEqual(other.post(path + "/timeline", json=event).status_code, 404)
+
     def test_priority_uses_entire_active_queue_and_oldest_tie(self):
         self.register()
         dashboard = lambda: self.client.get("/api/dashboard").json()

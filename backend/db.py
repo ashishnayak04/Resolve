@@ -13,7 +13,7 @@ from psycopg.rows import dict_row
 
 from .rag.index import index_document
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 
 def database_url() -> str:
@@ -51,7 +51,7 @@ class Database:
             conn.execute("CREATE TABLE IF NOT EXISTS resolve_schema (id INTEGER PRIMARY KEY CHECK (id=1), version INTEGER NOT NULL)")
             conn.execute("INSERT INTO resolve_schema VALUES (1, %s) ON CONFLICT DO NOTHING", (SCHEMA_VERSION,))
             version = conn.execute("SELECT version FROM resolve_schema WHERE id=1").fetchone()["version"]
-            if version not in (1, SCHEMA_VERSION):
+            if version not in (1, 2, SCHEMA_VERSION):
                 raise RuntimeError("Unsupported Resolve database schema version.")
             conn.execute(Path(__file__).with_name("schema.sql").read_text(encoding="utf8"))
             # Backfill older installations in the same transaction as the schema change.

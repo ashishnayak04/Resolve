@@ -125,3 +125,25 @@ CREATE TABLE IF NOT EXISTS document_terms (
     terms TEXT[] NOT NULL
 );
 CREATE INDEX IF NOT EXISTS ix_document_terms ON document_terms USING GIN(terms);
+
+ALTER TABLE tickets ADD COLUMN IF NOT EXISTS resolved_at TEXT;
+CREATE TABLE IF NOT EXISTS attempts (
+    ticket_id TEXT NOT NULL REFERENCES tickets(id) ON DELETE CASCADE,
+    document_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+    worked BOOLEAN NOT NULL,
+    minutes INTEGER NOT NULL CHECK(minutes BETWEEN 1 AND 10080),
+    first_contact BOOLEAN NOT NULL,
+    environment TEXT NOT NULL,
+    recorded_at TEXT NOT NULL,
+    PRIMARY KEY(ticket_id, document_id)
+);
+CREATE INDEX IF NOT EXISTS ix_attempts_source ON attempts(document_id);
+CREATE TABLE IF NOT EXISTS incident_events (
+    id TEXT PRIMARY KEY,
+    ticket_id TEXT NOT NULL REFERENCES tickets(id) ON DELETE CASCADE,
+    category TEXT NOT NULL,
+    detail TEXT NOT NULL,
+    occurred_at TEXT NOT NULL,
+    actor TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ix_incident_time ON incident_events(ticket_id, occurred_at);

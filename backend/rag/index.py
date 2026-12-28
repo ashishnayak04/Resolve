@@ -18,11 +18,16 @@ def index_document(conn, doc_id: str, title: str, content: str) -> None:
 
 def candidates(conn, org: str, query: str, exclude_ticket: str | None = None) -> list[dict]:
     return conn.execute(
-        """SELECT d.id,d.title,d.kind,d.source,d.content FROM documents d
+        """SELECT d.id,d.title,d.kind,d.source,d.content,
+                  stats.wins,stats.trials FROM documents d
+           LEFT JOIN LATERAL (
+               SELECT count(*) FILTER (WHERE worked) AS wins,count(*) AS trials
+               FROM attempts a WHERE a.document_id=d.id AND a.ticket_id IS DISTINCT FROM %s
+           ) stats ON true
            JOIN document_terms i ON i.document_id=d.id
            LEFT JOIN verified_fixes v ON v.document_id=d.id
            WHERE d.organization_id=%s AND i.terms && %s::text[]
              AND (v.ticket_id IS NULL OR v.ticket_id IS DISTINCT FROM %s)
            ORDER BY d.created_at DESC,d.id""",
-        (org, terms(query[:8000]), exclude_ticket),
+        (exclude_ticket, org, terms(query[:8000]), exclude_ticket),
     ).fetchall()

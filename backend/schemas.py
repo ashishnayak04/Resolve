@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, Field, StringConstraints, field_validator
+from pydantic import AwareDatetime, BaseModel, Field, StringConstraints, field_validator
 
 Severity = Literal["low", "medium", "high", "critical"]
 Status = Literal["open", "in_progress", "resolved", "closed"]
@@ -144,3 +144,16 @@ class PublishFix(BaseModel):
         if len(value.splitlines()) != 1 or "\x00" in value:
             raise ValueError("Use one line per field.")
         return value
+
+class Attempt(BaseModel):
+    document_id: Title
+    worked: bool
+    minutes: Annotated[int, Field(ge=1, le=10080)]
+    first_contact: bool = False
+    environment: Literal["production", "staging", "development", "unknown"] = "unknown"
+
+
+class IncidentEvent(BaseModel):
+    category: Literal["deployment", "alert", "change", "cause", "recovery"]
+    detail: Annotated[str, StringConstraints(strip_whitespace=True, min_length=3, max_length=500)]
+    occurred_at: AwareDatetime

@@ -48,6 +48,21 @@ def retrieve_and_answer(query: str, docs: list[dict]) -> dict:
                 abs(lead.coverage - other.coverage) < 0.10 and steps_a and steps_b and not common):
             return {**abstention, "answer": _AMBIGUOUS,
                     "citations": [_citation(match, excerpt) for match, _, _, excerpt in evidence]}
+    # Only break close ties after the relevance, ambiguity and safety checks.
+    # Beta(2,2) shrinks small samples toward neutral. Never promote a log.
+    def adjusted(entry):
+        match = entry[0]
+        doc = match.passage.document
+        posterior = (doc.get("wins", 0) + 2) / (doc.get("trials", 0) + 4)
+        return match.score * (1 + .16 * (posterior - .5))
+
+    if evidence[0][2]:
+        eligible = [e for e in evidence if e[2] and e[0].exact_codes == evidence[0][0].exact_codes
+                    and e[0].score >= .90 * evidence[0][0].score
+                    and e[0].passage.document.get("kind") != "log"]
+        if eligible:
+            best = max(eligible, key=adjusted)
+            evidence.insert(0, evidence.pop(evidence.index(best)))
     observation = None
     # A recent log may match the ticket very closely but cannot prove a fix.
     # Prefer a comparably relevant source with actual steps and retain the log

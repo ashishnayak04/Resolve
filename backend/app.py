@@ -18,11 +18,11 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import fixes, rag
+from . import fixes, intelligence, rag
 from .rag.index import candidates, index_document
 from .db import Database, SCHEMA_VERSION, new_id, now
 from .schemas import (
-    Feedback, IntakeTicket, Invitation, Login, NewDocument, NewNote, NewTicket, Register,
+    Attempt, IncidentEvent, Feedback, IntakeTicket, Invitation, Login, NewDocument, NewNote, NewTicket, Register,
     PublishFix, Search, Severity, Status, UpdateTicket, WorkspaceUpdate,
 )
 from .seed import seed_demo
@@ -730,6 +730,8 @@ def create_app(
                 if {"title", "description"} & changes.keys():
                     changes["diagnosis"] = None
                 changes["updated_at"] = now()
+                if "status" in changes:
+                    changes["resolved_at"] = (old["resolved_at"] or changes["updated_at"]) if changes["status"] in ("closed", "resolved") else None
                 updates = ",".join(f"{key}=%s" for key in changes)
                 conn.execute(
                     f"UPDATE tickets SET {updates} WHERE id=%s AND organization_id=%s",
@@ -806,6 +808,46 @@ def create_app(
                 "Insufficient evidence" if result["abstained"] else "Evidence-backed diagnosis",
             )
         return result
+
+    @api.get("/tickets/{ticket_id}/history")
+    def ticket_history(ticket_id: str, user: Reader):
+        with db.connect() as conn:
+            return intelligence.history(conn, _ticket_row(conn, user["organization_id"], ticket_id))
+
+    @api.post("/tickets/{ticket_id}/timeline", status_code=201)
+    def add_event(ticket_id: str, payload: IncidentEvent, user: Writer):
+        with db.connect(write=True) as conn:
+            _ticket_row(conn, user["organization_id"], ticket_id)
+            if payload.occurred_at > datetime.now(timezone.utc) + timedelta(minutes=1):
+                raise HTTPException(422, "Record an event that already happened.")
+            conn.execute(
+                """INSERT INTO incident_events(id,ticket_id,category,detail,occurred_at,actor)
+                   VALUES(%s,%s,%s,%s,%s,%s)""",
+                (new_id(), ticket_id, payload.category, payload.detail,
+                 payload.occurred_at.astimezone(timezone.utc).isoformat(timespec="microseconds"), user["name"]),
+            )
+            _audit(conn, user, "timeline.recorded", "timeline", ticket_id, payload.category)
+        return {"saved": True}
+
+    @api.post("/tickets/{ticket_id}/attempt")
+    def record_attempt(ticket_id: str, payload: Attempt, user: Writer):
+        with db.connect(write=True) as conn:
+            row = _ticket_row(conn, user["organization_id"], ticket_id)
+            result = json.loads(row["diagnosis"] or "{}")
+            if (result.get("abstained", True) or result.get("stale") or not result.get("steps")
+                    or result["citations"][0]["id"] != payload.document_id):
+                raise HTTPException(409, "Run an investigation and select the current recommended source.")
+            conn.execute(
+                """INSERT INTO attempts(ticket_id,document_id,worked,minutes,first_contact,environment,recorded_at)
+                   VALUES(%s,%s,%s,%s,%s,%s,%s) ON CONFLICT(ticket_id,document_id) DO UPDATE SET
+                   worked=excluded.worked, minutes=excluded.minutes, first_contact=excluded.first_contact,
+                   environment=excluded.environment,recorded_at=excluded.recorded_at""",
+                (ticket_id, payload.document_id, payload.worked, payload.minutes,
+                 payload.worked and payload.first_contact, payload.environment, now()),
+            )
+            _audit(conn, user, "ticket.outcome_recorded", "ticket", ticket_id,
+                   ("Worked" if payload.worked else "Failed") + f" in {payload.minutes} min")
+        return {"saved": True}
 
     @api.post("/tickets/{ticket_id}/feedback")
     def add_feedback(ticket_id: str, payload: Feedback, user: Writer):
@@ -892,6 +934,7 @@ def create_app(
             ).rowcount
             if not changed:
                 raise HTTPException(404, "Document not found.")
+            conn.execute("DELETE FROM attempts WHERE document_id=%s", (doc_id,))
             index_document(conn, doc_id, payload.title, payload.content)
             _clear_stale_diagnoses(conn, org)
             _audit(conn, user, "document.updated", "document", doc_id)

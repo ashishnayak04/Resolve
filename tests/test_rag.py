@@ -121,6 +121,14 @@ Verification: Verify one staging request. Authorization: Bearer my_test_token
                 self.assertEqual(result["mode"], "lexical-extractive")
                 self.assertEqual(result, retrieve_and_answer(query, DOCUMENTS))
 
+    def test_outcomes_only_break_supported_ties(self):
+        doc = DOCUMENTS[0]
+        docs = [doc | {"id": "failed", "wins": 0, "trials": 10},
+                doc | {"id": "worked", "wins": 10, "trials": 10}]
+        result = retrieve_and_answer(doc["title"], docs)
+        self.assertEqual(result["citations"][0]["id"], "worked")
+        self.assertTrue(retrieve_and_answer("unrelated telescope", docs)["abstained"])
+
     def test_search_caps_results(self):
         self.assertEqual(len(search_documents(CASES[0][0], DOCUMENTS, limit=1)), 1)
         self.assertEqual(search_documents(CASES[0][0], DOCUMENTS, limit=0), [])

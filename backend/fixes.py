@@ -34,7 +34,8 @@ def publish(conn, user, ticket, payload: PublishFix, limit: int) -> str:
     )
     conn.execute(
         """UPDATE tickets SET status=CASE WHEN status='closed' THEN status ELSE 'resolved' END,
-           updated_at=%s WHERE id=%s AND organization_id=%s""", (stamp, ticket["id"], org),
+           resolved_at=COALESCE(resolved_at,%s),updated_at=%s WHERE id=%s AND organization_id=%s""",
+        (stamp, stamp, ticket["id"], org),
     )
     return doc_id
 
