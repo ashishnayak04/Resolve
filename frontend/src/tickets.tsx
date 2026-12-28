@@ -2,6 +2,7 @@ import { useEffect, useState, type FormEvent } from 'react'
 import { api, errorMessage, useResource } from './api'
 import { Empty, ErrorBanner, Field, Icon, Loading, Modal, SeverityBadge, StatusBadge, PageHead } from './ui'
 import { fullDate, initials, severityNames, shortDate, statusNames, ticketRoute, type Diagnosis, type Severity, type Status, type Ticket } from './types'
+import { IncidentHistory } from './history'
 import { VerifiedFix } from './verified-fix'
 import { Evidence } from './evidence'
 
@@ -134,6 +135,7 @@ function TicketDetail({ demo, id, onUpdate, announce, canWrite }: { demo: boolea
         <Evidence result={evidence} />{canWrite && <div className="feedback"><span>{alreadyRated ? 'Feedback recorded.' : 'Was this investigation useful?'}</span>{!alreadyRated && <div><button className="button secondary compact" onClick={() => setFeedback('helpful')}>Helpful</button><button className="button secondary compact" onClick={() => setFeedback('not_helpful')}>Not helpful</button></div>}</div>}
       </> : <div className="investigation-empty"><Icon name="layers" size={27} /><div><b>No evidence gathered yet</b><p>Check the reported symptoms against your workspace’s runbooks, logs, and previously resolved incidents.</p></div></div>}
     </section>
+    <IncidentHistory ticket={ticket} canWrite={canWrite} />
     {!analyzing && <VerifiedFix ticket={ticket} canWrite={canWrite} demo={demo} onPublished={next => {
       setOverride(next); onUpdate(); announce('Verified fix added to the knowledge base.')
     }} />}

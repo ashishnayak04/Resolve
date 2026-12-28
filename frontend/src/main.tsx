@@ -2,6 +2,7 @@ import { StrictMode, useEffect, useState, type FormEvent } from 'react'
 import { createRoot } from 'react-dom/client'
 import { api, ApiError, errorMessage, useResource } from './api'
 import { Icon, Mark, Signal, ErrorBanner, Field, Loading, Modal, type IconName } from './ui'
+import { Intelligence } from './intelligence'
 import { Audit } from './audit'
 import { EvidenceSearch } from './evidence'
 import { Knowledge } from './knowledge'
@@ -11,11 +12,12 @@ import { WorkspaceSettings } from './settings'
 import { initials, ticketRoute, type User } from './types'
 import './styles.css'
 
-type Page = 'overview' | 'tickets' | 'knowledge' | 'audit' | 'settings'
+type Page = 'overview' | 'tickets' | 'knowledge' | 'intelligence' | 'audit' | 'settings'
 const nav: { page: Page; label: string; icon: IconName }[] = [
   { page: 'overview', label: 'Overview', icon: 'overview' },
   { page: 'tickets', label: 'Ticket queue', icon: 'tickets' },
   { page: 'knowledge', label: 'Knowledge base', icon: 'book' },
+  { page: 'intelligence', label: 'Intelligence', icon: 'layers' },
   { page: 'audit', label: 'Activity log', icon: 'activity' },
   { page: 'settings', label: 'Settings', icon: 'settings' },
 ]
@@ -103,6 +105,7 @@ function App() {
         {p === 'overview' && <Overview demo={user.is_demo} canWrite={canWrite} newTicket={() => setNewTicket(true)} />}
         {p === 'tickets' && <Tickets demo={user.is_demo} canWrite={canWrite} id={current.id} params={current.params} revision={revision} newTicket={() => setNewTicket(true)} announce={announce} />}
         {p === 'knowledge' && <Knowledge canWrite={canWrite} id={current.id} announce={announce} onSearch={() => setSearch(true)} />}
+        {p === 'intelligence' && <Intelligence admin={['owner', 'admin'].includes(user.role)} />}
         {p === 'audit' && <Audit />}
         {p === 'settings' && <WorkspaceSettings user={user} onUser={setUser} announce={announce} />}
       </main>

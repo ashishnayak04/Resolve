@@ -9,7 +9,7 @@ from typing import Any
 
 
 _WORD = re.compile(r"[a-z][a-z0-9]*(?:[-_.][a-z0-9]+)*|\d+", re.I)
-_CODE = re.compile(r"\b(?:[45]\d{2}|[A-Z]{2,12}[-_]\d{2,7}|E[A-Z]{4,15}|(?:[A-Z][A-Z0-9]{1,20}_){1,5}[A-Z][A-Z0-9]{1,20})\b")
+_CODE = re.compile(r"\b(?:[45]\d{2}|[A-Z]{2,12}[-_]\d{2,7}|E[A-Z]{4,15}|(?:[A-Z][A-Z0-9]{1,20}_){1,5}[A-Z0-9]{2,21})\b")
 _STOP = set("""a about after all also am an and any are as at be because been before
 but by can cannot could did do does during for from had has have here how i in
 into is it its just may me my of on only or our out please should so than that
