@@ -34,3 +34,11 @@ For an authenticated pull, set **RESOLVE_PROVIDER_URL** to an approved provider 
 Run `python -m backend.bridge jira` to preview a single response. The bridge reads one page of up to 50 records and 1 MB. Jira issues, Zendesk tickets, Slack messages, Teams value, Confluence results and plain JSON arrays are supported. Use provider-side filters to select only intended records. This is a one-shot transfer with no background polling or automatic pagination.
 
 To forward tickets, set **RESOLVE_BASE_URL** to the trusted Resolve origin and **RESOLVE_INTAKE_TOKEN** to its scoped token, then explicitly add `--submit`. If a batch stops midway, retry with the same IDs. Knowledge pages must be reviewed in Settings using the original page JSON. Authentication, provider permissions and payload variants need a live customer pilot. Tests use synthetic fixtures and simulated provider responses.
+
+## Scheduled ticket feed
+
+A trusted operator can run `python -m backend.sync github` on the server for one pull. Add `--interval 60` to keep polling. Use a single worker and feed per provider per workspace. Configure the worker environment with the same DATABASE_URL as Resolve, RESOLVE_SYNC_ORG from Workspace members in Settings, RESOLVE_PROVIDER_URL for a narrowly filtered read-only feed and RESOLVE_PROVIDER_AUTH for the full authorization header. Keep credentials outside the repository. Stop the process to stop polling.
+
+The worker supports the eight ticket adapters. Confluence and Notion still require manual document review. Each request reads one page up to 1 MB and 50 tickets. Use a feed with stable IDs and a window large enough to cover changes between pulls. There is no pagination, write-back or deletion propagation. A failed batch rolls back and scheduled retries back off. Watch the process output for counts and failures.
+
+The worker records intake under the workspace owner. Only open tickets created by this worker can receive title and description changes, which clear the previous diagnosis. A local text edit or a record from another intake path yields a conflict. In-progress and finished tickets are protected. Assignment, severity, notes and status stay under local control. The HTTP intake token retains its original permissions.

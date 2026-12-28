@@ -160,6 +160,44 @@ class ResolveApiTest(unittest.TestCase):
         self.assertEqual(len(days),84)
         self.assertEqual(sum(day["opened"] for day in days),2)
 
+    def test_live_pull_protects_local_changes(self):
+        from http.server import BaseHTTPRequestHandler, HTTPServer
+        from threading import Thread
+        from backend.sync import poll, Database
+        org = self.register().json()["organization_id"]
+        body = [{"id":42,"title":"Checkout outage","body":"Initial report"}]
+
+        class Feed(BaseHTTPRequestHandler):
+            def do_GET(self):
+                import json
+                self.send_response(200 if self.headers.get("Authorization") == "Bearer test" else 401)
+                self.end_headers()
+                self.wfile.write(json.dumps(body).encode())
+
+            def log_message(self, *args):
+                pass
+
+        with HTTPServer(("127.0.0.1",0),Feed) as server:
+            thread = Thread(target=server.serve_forever,daemon=True)
+            thread.start()
+            db = Database(self.url)
+            def pull(workspace=org):
+                return poll(db,workspace,"github",f"http://127.0.0.1:{server.server_port}/","Bearer test")
+            try:
+                self.assertEqual(pull(),{"created":1})
+                self.assertEqual(pull(),{"unchanged":1})
+                body[0]["body"]="Provider changed the report"
+                self.assertEqual(pull(),{"updated":1})
+                with db.connect(write=True) as conn:
+                    self.assertEqual(conn.execute("SELECT description FROM tickets").fetchone()["description"],body[0]["body"])
+                    conn.execute("UPDATE tickets SET title='Local change'")
+                self.assertEqual(pull(),{"conflict":1})
+                with self.assertRaises(ValueError):
+                    pull("unknown")
+            finally:
+                server.shutdown()
+                thread.join()
+
     def test_reporting_and_routing(self):
         self.register()
         policy = {"match": "REDIS_CONN_TIMEOUT", "assign_to": "Cache team", "escalate": True,

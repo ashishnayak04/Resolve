@@ -24,4 +24,10 @@ The 7-day estimate divides the past 35 days of reports plus one assumed report b
 
 Cost is reported effort times the configured hourly rate. Estimated savings subtract all recorded effort on successful tickets from a user-supplied baseline per successful ticket. Negative results are possible. A missing baseline or hourly cost leaves the estimate blank. These figures are not audited savings.
 
-**Rules** lets an owner or administrator define a resolution target in elapsed hours, cost assumptions and one automatic routing rule. The phrase is a case-insensitive substring in new ticket titles or descriptions. An action can set the assignee when blank, raise severity to critical or both. Existing tickets are unchanged. The audit log records rule changes and applications. Clear the phrase and both actions to turn routing off.
+**Rules** lets owners and administrators set resolution targets, cost assumptions and up to ten ordered rules. The first matching rule runs on creation. Both phrases must appear anywhere in the title or description, ignoring case. The second phrase and severity filter are optional. Assign unowned tickets, raise severity to critical or flag the ticket for everyone in the workspace. Remove a rule to stop future applications.
+
+**Active alerts** shows up to 100 active tickets with critical severity, missed targets or a routing flag. The bell checks every 30 seconds while the app is visible and refreshes on focus. Resolving or closing a ticket clears it from this view.
+
+**Dependencies** follows up to 60 declared links. In Rules, enter one connection per line such as `checkout -> payments` and `payments -> redis`. Select redis to trace possible impact through payments to checkout. Each reachable service appears once via a shortest path, even with cycles. Active ticket counts use component mentions. Operators must verify actual impact.
+
+**Impact** shows UTC days for the last 7, 28 or 84 days. Focus a bar for daily counts. Download CSV exports the selected period including zero-activity days. These counts reflect current records and their stored timestamps. Later edits or removals can change prior totals.

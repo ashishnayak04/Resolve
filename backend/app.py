@@ -20,6 +20,7 @@ from fastapi.staticfiles import StaticFiles
 
 from . import connectors, fixes, intelligence, rag, reports
 from .rag.index import candidates, index_document
+from .intake import MAX_TICKETS, _audit, ingest
 from .db import Database, SCHEMA_VERSION, new_id, now
 from .schemas import (
     Attempt, IncidentEvent, Feedback, IntakeTicket, Invitation, Login, NewDocument, NewNote, NewTicket, Register,
@@ -33,7 +34,6 @@ DEMO_TTL = 4 * 60 * 60
 MAX_BODY = 1024 * 1024
 PASSWORD_ITERATIONS = 600_000
 MAX_DOCS = 250
-MAX_TICKETS = 1000
 MAX_NOTES = 100
 ADMIN = {"owner", "admin"}
 WRITE = {"owner", "admin", "agent"}
@@ -185,14 +185,6 @@ def _issue_session(conn, response: Response, user: dict, *, secure: bool) -> Non
         (_token_hash(token), user["id"], timestamp + ttl),
     )
     response.set_cookie(COOKIE, token, max_age=ttl, httponly=True, secure=secure, samesite="lax", path="/")
-
-
-def _audit(conn, user, action, entity_type, entity_id, detail="") -> None:
-    conn.execute(
-        """INSERT INTO audit_events (id,organization_id,actor_user_id,action,entity_type,entity_id,detail,created_at)
-           VALUES(%s,%s,%s,%s,%s,%s,%s,%s)""",
-        (new_id(), user["organization_id"], user["id"], action, entity_type, entity_id, detail, now()),
-    )
 
 
 def _ticket_row(conn, org_id, ticket_id):
@@ -618,33 +610,6 @@ def create_app(
             if changed:
                 _audit(conn, user, "intake.revoked", "workspace", org)
         return None
-
-    def ingest(conn, payload, integration):
-        org, timestamp = integration["organization_id"], now()
-        if payload.external_id:
-            replay = conn.execute(
-                "SELECT ticket_id FROM intake_events WHERE organization_id=%s AND external_id=%s",
-                (org, payload.external_id),
-            ).fetchone()
-            if replay is not None:
-                return {"id": replay["ticket_id"], "duplicate": True}
-        if conn.execute("SELECT count(*) FROM tickets WHERE organization_id=%s", (org,)).fetchone()["count"] >= MAX_TICKETS:
-            raise HTTPException(409, "This workspace has reached its 1000-ticket limit.")
-        ticket_id = new_id()
-        conn.execute(
-            """INSERT INTO tickets (id,organization_id,title,description,severity,status,assignee,created_at,updated_at)
-               VALUES(%s,%s,%s,%s,%s,'open',NULL,%s,%s)""",
-            (ticket_id, org, payload.title, payload.description, payload.severity, timestamp, timestamp),
-        )
-        if payload.external_id:
-            conn.execute(
-                "INSERT INTO intake_events(organization_id,external_id,source,ticket_id) VALUES(%s,%s,%s,%s)",
-                (org, payload.external_id, payload.source, ticket_id),
-            )
-        _audit(conn, integration, "ticket.intake_received", "ticket", ticket_id, payload.source)
-        if reports.route(conn, org, ticket_id, payload.title, payload.description):
-            _audit(conn, integration, "ticket.rule_applied", "ticket", ticket_id, "Automatic routing")
-        return {"id": ticket_id, "duplicate": False}
 
     def authenticated_intake(request, payloads):
         header = request.headers.get("authorization", "")

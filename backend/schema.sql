@@ -154,3 +154,4 @@ CREATE TABLE IF NOT EXISTS workspace_rules (
 );
 
 ALTER TABLE tickets ADD COLUMN IF NOT EXISTS rule_alert BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE intake_events ADD COLUMN IF NOT EXISTS sync_digest TEXT;
