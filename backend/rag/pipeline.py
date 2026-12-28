@@ -22,8 +22,14 @@ def retrieve_and_answer(query: str, docs: list[dict]) -> dict:
                   "citations": [], "steps": [], "mode": mode}
     if not ranked:
         return abstention
-    lead = ranked[0]
     query_codes = _codes(clean)
+    specific_codes = {code for code in query_codes if not code.isdecimal()}
+    if specific_codes:
+        ranked = [m for m in ranked if not (source_codes := {c for c in m.passage.codes if not c.isdecimal()})
+                  or source_codes & specific_codes]
+    if not ranked:
+        return abstention
+    lead = ranked[0]
     has_shared_code = lead.exact_codes > 0
     # A code alone is not evidence of a cause. Require at least one other matched
     # search term and proportional coverage; low scores may still be shown in search.

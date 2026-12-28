@@ -7,6 +7,8 @@ import math
 import re
 from typing import Any
 
+from .vocabulary import normalize
+
 
 _WORD = re.compile(r"[a-z][a-z0-9]*(?:[-_.][a-z0-9]+)*|\d+", re.I)
 _CODE = re.compile(r"\b(?:[45]\d{2}|[A-Z]{2,12}[-_]\d{2,7}|E[A-Z]{4,15}|(?:[A-Z][A-Z0-9]{1,20}_){1,5}[A-Z0-9]{2,21})\b")
@@ -49,7 +51,7 @@ def _stem(term: str) -> str:
 
 
 def _tokens(value: str) -> list[str]:
-    words = [word.lower() for word in _WORD.findall(value)]
+    words = [word.lower() for word in _WORD.findall(normalize(value))]
     result: list[str] = []
     for word in words:
         if word in _STOP or (word.isdecimal() and len(word) < 3):
