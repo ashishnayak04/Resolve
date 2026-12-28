@@ -1,4 +1,4 @@
-﻿# Resolve live demo
+# Resolve live demo
 
 **Opening line**
 
@@ -21,9 +21,13 @@ This is a private demonstration with synthetic tickets. Use no customer data. Ea
 | 1:45 | Click **Create repeat incident**, then **Run investigation** on the second tablet. | Another engineer sees the cause and verification steps without having to find the original engineer. |
 | 2:10 | Expand the source, open the full source and follow the original ticket link. | You can check what was actually documented and who published it. |
 | 2:35 | Return to **Overview**. Point out one published fix and one other ticket citing it. | We measure when prior evidence resurfaces. A customer pilot will tell us whether it saves time. |
-| 2:55 | End on slide seven. | I am looking for introductions to support leads who can evaluate this against their own historical incidents. |
+| 2:55 | End on slide eight. | I am looking for introductions to support leads who can evaluate this against their own historical incidents. |
 
 The two sample buttons simulate the engineer's discovery and the repeat incident. They appear only in the scanner demonstration. The index, ranking, publication, source links and counts use the real application and PostgreSQL.
+
+## Optional intelligence walkthrough
+
+Open the second tablet ticket and record a successful synthetic outcome of 25 minutes. Expand Incident DNA to compare the two scanner tickets. In Intelligence, open the scanner group in Patterns, then select scanner in Knowledge graph. Follow the link to the original source. In Rules, enter a hypothetical baseline of 55 minutes and an hourly cost of INR 120. In Impact, explain that the resulting half-hour difference is a scenario estimate based on these inputs. It is not customer traction.
 
 ## Questions to expect
 
@@ -48,4 +52,4 @@ python tests/e2e.py
 python docs/export_pitch.py
 ```
 
-Check the numbers on slide six against the latest test results before sharing an updated deck.
+Check the numbers on slide seven against the latest test results before sharing an updated deck.

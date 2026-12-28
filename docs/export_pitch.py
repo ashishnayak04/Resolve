@@ -21,9 +21,9 @@ def main():
             assert slide.evaluate("""s => [...s.children].filter(x => !x.matches('footer,svg')).every(
                 x => x.getBoundingClientRect().bottom <= s.querySelector('footer').getBoundingClientRect().top)""")
         pdf = page.pdf(path=OUT / "Resolve.pdf", print_background=True, prefer_css_page_size=True)
-        assert len(re.findall(rb"/Type\s*/Page\b", pdf)) == 7
+        assert len(re.findall(rb"/Type\s*/Page\b", pdf)) == 8
         browser.close()
-        print("Verified 7 pages in docs/Resolve.pdf")
+        print("Verified 8 pages in docs/Resolve.pdf")
 
 
 if __name__ == "__main__":

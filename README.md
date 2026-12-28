@@ -4,13 +4,17 @@ Resolve is an evidence-first workspace for technical support teams. Start with a
 
 ## Present the product
 
-Open the [seven-slide presentation](docs/Resolve.pdf) or use the [three-minute demo guide](docs/DEMO.md). With dependencies installed, PostgreSQL running and the frontend built, start the isolated demo from the repository root.
+Open the [eight-slide presentation](docs/Resolve.pdf) or use the [three-minute demo guide](docs/DEMO.md). With dependencies installed, PostgreSQL running and the frontend built, start the isolated demo from the repository root.
 
 ```sh
 python demo.py
 ```
 
 Open **http://localhost:8010** and choose **Open sample workspace**. This local launcher disables standalone signup and uses a disposable PostgreSQL schema. Use synthetic examples only. Stop with Ctrl+C. For a durable workspace use the regular server below.
+
+## Explore incident intelligence
+
+Open **Intelligence** for recurring patterns, the knowledge graph, source health and impact. The [reporting guide](docs/INTELLIGENCE.md) explains incident fingerprints, prior outcomes, forecast assumptions and routing. The [connector guide](docs/INTEGRATIONS.md) covers one-way imports, the optional operator bridge and monitoring webhooks.
 
 ## Start here to learn the code
 
@@ -23,6 +27,9 @@ Open **http://localhost:8010** and choose **Open sample workspace**. This local 
 | Publish and count verified fixes | [Review form](frontend/src/verified-fix.tsx) and [publication logic](backend/fixes.py) |
 | Follow the investigation | [RAG walkthrough](docs/RAG.md) and [pipeline](backend/rag/pipeline.py) |
 | See how citations reach the screen | [Evidence panel](frontend/src/evidence.tsx) |
+| Compare incidents and changes | [Fingerprint and timeline](backend/intelligence.py) |
+| Check how metrics are calculated | [Reports](backend/reports.py) |
+| Follow an external alert | [Adapters](backend/connectors.py) and [bridge](backend/bridge.py) |
 | Test a change to ranking | [Synthetic evaluation](backend/rag_eval.py) and [regression tests](tests/test_rag.py) |
 
 ## Try the workflow
@@ -94,7 +101,7 @@ curl --fail-with-body -X POST "$RESOLVE_BASE_URL/api/intake/tickets" \
   }'
 ```
 
-A new event returns `201`. Retrying the same `external_id` returns `200` and the original ticket with `duplicate: true`. Include the source in the ID to avoid collisions with other senders. No third-party service is contacted by Resolve, and ticket creation does not run a fix automatically.
+A new event returns `201`. Retrying the same `external_id` returns `200` and only the original ticket ID with `duplicate: true`. Include the source in the ID to avoid collisions with other senders. No third-party service is contacted by Resolve, and ticket creation does not run a fix automatically.
 
 Workspace owners or admins can generate a single-use invitation for a teammate's exact email and choose a role. Invite links expire after 24 hours; send them privately to the intended person. Only owners can invite admins.
 
