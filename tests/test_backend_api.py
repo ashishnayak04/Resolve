@@ -337,6 +337,28 @@ class ResolveApiTest(unittest.TestCase):
         self.assertEqual(viewer.post("/api/auth/register", json=register).status_code, 400)
         self.assertEqual(len(self.client.get("/api/workspace/members").json()), 2)
 
+    def test_import_preview_dedup_and_webhook_scope(self):
+        self.register()
+        page = {"id": "11", "title": "Cache guide", "body": {"storage": {"value": "<p>Check the Redis cache endpoint.</p>"}}}
+        url = "/api/imports/confluence"
+        self.assertEqual(self.client.post(url, json=page).json()[0]["content"], "Check the Redis cache endpoint.")
+        self.assertFalse(self.client.get("/api/documents").json())
+        self.assertFalse(self.client.post(url + "?preview=false", json=page).json()[0]["duplicate"])
+        self.assertTrue(self.client.post(url + "?preview=false", json=page).json()[0]["duplicate"])
+        self.assertEqual(self.client.post("/api/imports/notion", json=page).status_code, 422)
+        token = self.client.post("/api/workspace/intake").json()["token"]
+        headers = {"Authorization": "Bearer " + token}
+        alert = {"status": "firing", "labels": {"alertname": "Cache failure"}, "startsAt": "2026-01-01"}
+        group = {"alerts": [alert, alert | {"status": "resolved"}]}
+        sender = self.make_client()
+        url = "/api/intake/alerts/grafana"
+        self.assertEqual(sender.post(url, json=group).status_code, 401)
+        receipt = sender.post(url, json=group, headers=headers).json()
+        self.assertEqual(len(receipt), 1)
+        self.assertEqual(set(receipt[0]), {"id", "duplicate"})
+        self.assertTrue(sender.post(url, json=group, headers=headers).json()[0]["duplicate"])
+        self.assertEqual(sender.post("/api/imports/confluence", json=page, headers=headers).status_code, 401)
+
     def test_intake_owner_scoping_idempotent_replay_rotate_revoke(self):
         self.register()
         initial = self.client.get("/api/workspace/intake").json()

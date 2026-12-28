@@ -18,7 +18,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import fixes, intelligence, rag, reports
+from . import connectors, fixes, intelligence, rag, reports
 from .rag.index import candidates, index_document
 from .db import Database, SCHEMA_VERSION, new_id, now
 from .schemas import (
@@ -619,8 +619,34 @@ def create_app(
                 _audit(conn, user, "intake.revoked", "workspace", org)
         return None
 
-    @api.post("/intake/tickets", status_code=201)
-    def receive_ticket(payload: IntakeTicket, request: Request, response: Response):
+    def ingest(conn, payload, integration):
+        org, timestamp = integration["organization_id"], now()
+        if payload.external_id:
+            replay = conn.execute(
+                "SELECT ticket_id FROM intake_events WHERE organization_id=%s AND external_id=%s",
+                (org, payload.external_id),
+            ).fetchone()
+            if replay is not None:
+                return {"id": replay["ticket_id"], "duplicate": True}
+        if conn.execute("SELECT count(*) FROM tickets WHERE organization_id=%s", (org,)).fetchone()["count"] >= MAX_TICKETS:
+            raise HTTPException(409, "This workspace has reached its 1000-ticket limit.")
+        ticket_id = new_id()
+        conn.execute(
+            """INSERT INTO tickets (id,organization_id,title,description,severity,status,assignee,created_at,updated_at)
+               VALUES(%s,%s,%s,%s,%s,'open',NULL,%s,%s)""",
+            (ticket_id, org, payload.title, payload.description, payload.severity, timestamp, timestamp),
+        )
+        if payload.external_id:
+            conn.execute(
+                "INSERT INTO intake_events(organization_id,external_id,source,ticket_id) VALUES(%s,%s,%s,%s)",
+                (org, payload.external_id, payload.source, ticket_id),
+            )
+        _audit(conn, integration, "ticket.intake_received", "ticket", ticket_id, payload.source)
+        if reports.route(conn, org, ticket_id, payload.title, payload.description):
+            _audit(conn, integration, "ticket.rule_applied", "ticket", ticket_id, "Automatic routing")
+        return {"id": ticket_id, "duplicate": False}
+
+    def authenticated_intake(request, payloads):
         header = request.headers.get("authorization", "")
         scheme, separator, token = header.partition(" ")
         invalid = HTTPException(401, "A valid workspace intake token is required.", headers={"WWW-Authenticate": "Bearer"})
@@ -645,31 +671,47 @@ def create_app(
                 raise invalid
             integration = {"organization_id": org, "id": current["created_by"]}
             conn.execute("UPDATE intake_tokens SET last_used_at=%s WHERE organization_id=%s", (timestamp, org))
-            if payload.external_id:
-                replay = conn.execute(
-                    "SELECT ticket_id FROM intake_events WHERE organization_id=%s AND external_id=%s",
-                    (org, payload.external_id),
+            return [ingest(conn, item, integration) for item in payloads]
+
+    @api.post("/intake/tickets", status_code=201)
+    def receive_ticket(payload: IntakeTicket, request: Request, response: Response):
+        result = authenticated_intake(request, [payload])[0]
+        if result["duplicate"]:
+            response.status_code = 200
+        return result
+
+    def normalize(provider, data):
+        try:
+            return connectors.convert(provider, data)
+        except (KeyError, TypeError, ValueError, AttributeError, IndexError, RecursionError):
+            raise HTTPException(422, "Unsupported payload. Check the provider, required fields and size.") from None
+
+    @api.post("/intake/alerts/{provider}")
+    def alert_intake(provider: str, payload: dict, request: Request):
+        if provider not in ("grafana", "prometheus"):
+            raise HTTPException(404, "Unsupported alert provider.")
+        return authenticated_intake(request, normalize(provider, payload))
+
+    @api.post("/imports/{provider}")
+    def import_source(provider: str, payload: dict, user: Admin, preview: bool = True):
+        items = normalize(provider, payload)
+        if preview:
+            return [item.model_dump() for item in items]
+        org = user["organization_id"]
+        results = []
+        with db.connect(write=True) as conn:
+            for item in items:
+                if isinstance(item, IntakeTicket):
+                    results.append(ingest(conn, item, user) | {"kind": "ticket"})
+                    continue
+                existing = conn.execute(
+                    "SELECT id FROM documents WHERE organization_id=%s AND source=%s", (org, item.source),
                 ).fetchone()
-                if replay is not None:
-                    response.status_code = 200
-                    return _ticket_data(_ticket_row(conn, org, replay["ticket_id"])) | {"duplicate": True}
-            if conn.execute("SELECT count(*) FROM tickets WHERE organization_id=%s", (org,)).fetchone()["count"] >= MAX_TICKETS:
-                raise HTTPException(409, "This workspace has reached its 1000-ticket limit.")
-            ticket_id = new_id()
-            conn.execute(
-                """INSERT INTO tickets (id,organization_id,title,description,severity,status,assignee,created_at,updated_at)
-                   VALUES(%s,%s,%s,%s,%s,'open',NULL,%s,%s)""",
-                (ticket_id, org, payload.title, payload.description, payload.severity, timestamp, timestamp),
-            )
-            if payload.external_id:
-                conn.execute(
-                    "INSERT INTO intake_events(organization_id,external_id,source,ticket_id) VALUES(%s,%s,%s,%s)",
-                    (org, payload.external_id, payload.source, ticket_id),
-                )
-            _audit(conn, integration, "ticket.intake_received", "ticket", ticket_id, payload.source)
-            if reports.route(conn, org, ticket_id, payload.title, payload.description):
-                _audit(conn, integration, "ticket.rule_applied", "ticket", ticket_id, "Automatic routing")
-            return _ticket_data(_ticket_row(conn, org, ticket_id)) | {"duplicate": False}
+                if existing:
+                    results.append({"kind": "source", "id": existing["id"], "duplicate": True})
+                    continue
+                results.append({"kind": "source", "id": insert_document(conn, item, user)["id"], "duplicate": False})
+        return results
 
     @api.get("/tickets")
     def list_tickets(
@@ -896,18 +938,21 @@ def create_app(
 
     @api.post("/documents", status_code=201)
     def create_document(payload: NewDocument, user: Writer):
-        doc_id, org, timestamp = new_id(), user["organization_id"], now()
         with db.connect(write=True) as conn:
-            if conn.execute("SELECT count(*) FROM documents WHERE organization_id=%s", (org,)).fetchone()["count"] >= MAX_DOCS:
-                raise HTTPException(409, "This workspace has reached its 250-document limit.")
-            conn.execute(
-                """INSERT INTO documents(id,organization_id,title,content,source,kind,created_at,updated_at)
-                   VALUES(%s,%s,%s,%s,%s,%s,%s,%s)""",
-                (doc_id, org, payload.title, payload.content, payload.source, payload.kind, timestamp, timestamp),
-            )
-            index_document(conn, doc_id, payload.title, payload.content)
-            _audit(conn, user, "document.created", "document", doc_id, payload.title)
-            return _doc_data(conn.execute("SELECT * FROM documents WHERE id=%s AND organization_id=%s", (doc_id, org)).fetchone())
+            return insert_document(conn, payload, user)
+
+    def insert_document(conn, payload, user):
+        doc_id, org, timestamp = new_id(), user["organization_id"], now()
+        if conn.execute("SELECT count(*) FROM documents WHERE organization_id=%s", (org,)).fetchone()["count"] >= MAX_DOCS:
+            raise HTTPException(409, "This workspace has reached its 250-document limit.")
+        conn.execute(
+            """INSERT INTO documents(id,organization_id,title,content,source,kind,created_at,updated_at)
+               VALUES(%s,%s,%s,%s,%s,%s,%s,%s)""",
+            (doc_id, org, payload.title, payload.content, payload.source, payload.kind, timestamp, timestamp),
+        )
+        index_document(conn, doc_id, payload.title, payload.content)
+        _audit(conn, user, "document.created", "document", doc_id, payload.title)
+        return _doc_data(conn.execute("SELECT * FROM documents WHERE id=%s AND organization_id=%s", (doc_id, org)).fetchone())
 
     @api.get("/documents/{doc_id}")
     def get_document(doc_id: str, user: Reader):
