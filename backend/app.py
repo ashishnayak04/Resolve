@@ -18,12 +18,12 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import fixes, intelligence, rag
+from . import fixes, intelligence, rag, reports
 from .rag.index import candidates, index_document
 from .db import Database, SCHEMA_VERSION, new_id, now
 from .schemas import (
     Attempt, IncidentEvent, Feedback, IntakeTicket, Invitation, Login, NewDocument, NewNote, NewTicket, Register,
-    PublishFix, Search, Severity, Status, UpdateTicket, WorkspaceUpdate,
+    PublishFix, Rules, Search, Severity, Status, UpdateTicket, WorkspaceUpdate,
 )
 from .seed import seed_demo
 
@@ -667,6 +667,8 @@ def create_app(
                     (org, payload.external_id, payload.source, ticket_id),
                 )
             _audit(conn, integration, "ticket.intake_received", "ticket", ticket_id, payload.source)
+            if reports.route(conn, org, ticket_id, payload.title, payload.description):
+                _audit(conn, integration, "ticket.rule_applied", "ticket", ticket_id, "Automatic routing")
             return _ticket_data(_ticket_row(conn, org, ticket_id)) | {"duplicate": False}
 
     @api.get("/tickets")
@@ -709,6 +711,8 @@ def create_app(
                  payload.assignee, timestamp, timestamp),
             )
             _audit(conn, user, "ticket.created", "ticket", ticket_id, payload.title)
+            if reports.route(conn, org, ticket_id, payload.title, payload.description):
+                _audit(conn, user, "ticket.rule_applied", "ticket", ticket_id, "Automatic routing")
             return _ticket_detail(conn, user, ticket_id)
 
     @api.get("/tickets/{ticket_id}")
@@ -738,7 +742,7 @@ def create_app(
                     (*changes.values(), ticket_id, org),
                 )
                 if "status" in changed_fields:
-                    _audit(conn, user, "ticket.status_changed", "ticket", ticket_id, f'{old["status"]} → {changes["status"]}')
+                    _audit(conn, user, "ticket.status_changed", "ticket", ticket_id, f'{old["status"]} â†’ {changes["status"]}')
                 if set(changed_fields) - {"status"}:
                     _audit(conn, user, "ticket.updated", "ticket", ticket_id, "Updated " + ", ".join(changed_fields))
             return _ticket_detail(conn, user, ticket_id)
@@ -979,6 +983,25 @@ def create_app(
         with db.connect() as conn:
             return _read_audit(conn, user["organization_id"], limit, offset)
 
+    @api.get("/intelligence")
+    def intelligence_report(user: Reader):
+        with db.connect() as conn:
+            return reports.report(conn, user["organization_id"])
+
+    @api.put("/workspace/rules")
+    def save_rules(payload: Rules, user: Admin):
+        org = user["organization_id"]
+        if bool(payload.match) != bool(payload.assign_to or payload.escalate):
+            raise HTTPException(422, "Provide both a match phrase and an action, or clear both to disable routing.")
+        with db.connect(write=True) as conn:
+            conn.execute(
+                """INSERT INTO workspace_rules VALUES (%s,%s::jsonb)
+                   ON CONFLICT(organization_id) DO UPDATE SET settings=excluded.settings""",
+                (org, payload.model_dump_json()),
+            )
+            _audit(conn, user, "workspace.rules_changed", "workspace", org)
+        return payload
+
     @api.get("/dashboard")
     def dashboard(user: Reader):
         org = user["organization_id"]
@@ -1002,7 +1025,7 @@ def create_app(
                 (org,),
             ).fetchone()
             recent = conn.execute(
-                "SELECT * FROM tickets WHERE organization_id=%s ORDER BY updated_at DESC,id LIMIT 6", (org,),
+                "SELECT * FROM tickets WHERE organization_id=%s ORDER BY updated_at DESC,id LIMIT 8", (org,),
             ).fetchall()
             ratings = {row["rating"]: row["count"] for row in conn.execute(
                 """SELECT f.rating,count(*) FROM feedback f JOIN tickets t ON f.ticket_id=t.id

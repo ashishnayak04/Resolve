@@ -157,3 +157,12 @@ class IncidentEvent(BaseModel):
     category: Literal["deployment", "alert", "change", "cause", "recovery"]
     detail: Annotated[str, StringConstraints(strip_whitespace=True, min_length=3, max_length=500)]
     occurred_at: AwareDatetime
+
+class Rules(BaseModel):
+    sla_hours: Annotated[int, Field(ge=1, le=8760)] = 24
+    hourly_cost: Annotated[int, Field(ge=0, le=1000000)] = 0
+    currency: Literal["INR", "USD", "EUR", "GBP"] = "INR"
+    baseline_minutes: Annotated[int, Field(ge=0, le=10080)] = 0
+    match: Annotated[str, StringConstraints(strip_whitespace=True, max_length=80)] = ""
+    assign_to: Annotated[str, StringConstraints(strip_whitespace=True, max_length=120)] = ""
+    escalate: bool = False

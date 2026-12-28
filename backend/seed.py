@@ -11,7 +11,7 @@ from .rag.index import index_document
 DOCUMENTS = [
     (
         "Checkout 503 after Redis configuration rollout",
-        "incident", "INC-184 · Checkout retrospective",
+        "incident", "INC-184 Â· Checkout retrospective",
         """Symptoms: Checkout API returned HTTP 503 with REDIS_CONN_TIMEOUT immediately after deploy. Orders failed to open, while home and catalog stayed healthy.
 Cause: Checkout's Redis endpoint was changed to an unavailable cache service during the rollout. The application exhausted the checkout connection pool.
 Resolution:
@@ -22,7 +22,7 @@ Verification: Confirm the synthetic checkout passes and checkout error rate stay
     ),
     (
         "Redis health checks and cache endpoint rollback",
-        "runbook", "RUN-27 · Platform runbook",
+        "runbook", "RUN-27 Â· Platform runbook",
         """Symptoms: REDIS_CONN_TIMEOUT, cache connection refused, or checkout 503 errors correlated with Redis endpoint changes.
 Cause: A bad endpoint, service binding, or route can prevent the application reaching its Redis connection pool.
 Resolution:
@@ -33,7 +33,7 @@ Verification: Repeat the application synthetic transaction and check that Redis 
     ),
     (
         "Checkout 503 during payment provider timeout",
-        "incident", "INC-171 · Payments retrospective",
+        "incident", "INC-171 Â· Payments retrospective",
         """Symptoms: Checkout API returned HTTP 503 when requests hit the payments gateway with PAYMENT_UPSTREAM_TIMEOUT. Redis dependency probes remained healthy.
 Cause: The external payment provider was timing out. A local checkout deployment was not responsible.
 Resolution:
@@ -44,7 +44,7 @@ Verification: Check one authorized test payment and confirm the retry queues are
     ),
     (
         "Download report gives HTTP 403 after role removal",
-        "runbook", "RUN-31 · Analytics runbook",
+        "runbook", "RUN-31 Â· Analytics runbook",
         """Symptoms: A reports download returns HTTP 403 after a workspace role change. The export link is visible but access is denied.
 Cause: Reports export requires the report_export entitlement. Removing a team role can remove this permission.
 Resolution:
@@ -55,7 +55,7 @@ Verification: Ask that user to retry the same report download; verify a viewer w
     ),
     (
         "Database pool exhausted in the ingestion workers",
-        "incident", "INC-162 · Data ingestion retrospective",
+        "incident", "INC-162 Â· Data ingestion retrospective",
         """Symptoms: Job queue depth rose with DB_POOL_EXHAUSTED errors in ingestion workers after a concurrency rollout.
 Cause: Worker concurrency exceeded the database pool budget, leaving no connections for the newest ingest jobs.
 Resolution:
@@ -66,7 +66,7 @@ Verification: Confirm the queue drains at steady throughput without DB_POOL_EXHA
     ),
     (
         "SMTP queue and provider authentication guide",
-        "guide", "GUIDE-7 · Messaging operations",
+        "guide", "GUIDE-7 Â· Messaging operations",
         """Symptoms: Status email is queued and email delivery reports SMTP 535 authentication failed. Non-email notifications continue working.
 Cause: The email service's provider credential may have expired or been rotated without updating its authorized configuration.
 Resolution:
@@ -77,7 +77,7 @@ Verification: Send a test notification to an approved inbox and watch the queue 
     ),
     (
         "Checkout error sample: REDIS_CONN_TIMEOUT",
-        "log", "LOG-184 · Redacted synthetic trace",
+        "log", "LOG-184 Â· Redacted synthetic trace",
         """Symptoms: Checkout errors began near the rollout. The catalog was healthy.
 Observed evidence: checkout POST /orders http_status=503 event=REDIS_CONN_TIMEOUT stage=connect elapsed_ms=3000 release=checkout-241.
 Observed evidence: /health/catalog http_status=200. /health/dependencies redis=unreachable.
@@ -112,6 +112,11 @@ TICKETS = [
         "medium", "resolved", "Iris Patel",
     ),
     (
+        "Checkout Redis unavailable after deployment",
+        "Checkout failed with REDIS_CONN_TIMEOUT on checkout-239. Redis was unreachable.",
+        "high", "resolved", "Iris Patel",
+    ),
+    (
         "Barcode scanner disconnects only on tablet",
         "On a warehouse tablet, a USB barcode scanner disconnects every 17 minutes with SCAN_PWR_07. This issue does not have a known matching source.",
         "low", "open", None,
@@ -143,6 +148,9 @@ def seed_demo(conn: psycopg.Connection, organization_id: str, user_id: str) -> N
                VALUES(%s,%s,%s,%s,%s,%s,%s,%s)""",
             (new_id(), organization_id, user_id, "ticket.created", "ticket", ticket_id, "Synthetic demo ticket.", time),
         )
+        if status == "resolved":
+            end = (base - timedelta(minutes=5 + i * 31 - 23)).isoformat(timespec="microseconds")
+            conn.execute("UPDATE tickets SET resolved_at=%s WHERE id=%s", (end, ticket_id))
         if i == 0:
             conn.execute(
                 "INSERT INTO notes (id,ticket_id,author_user_id,text,created_at) VALUES(%s,%s,%s,%s,%s)",

@@ -139,6 +139,32 @@ class ResolveApiTest(unittest.TestCase):
         self.assertEqual(other.post(path + "/attempt", json=payload).status_code, 404)
         self.assertEqual(other.post(path + "/timeline", json=event).status_code, 404)
 
+    def test_reporting_and_routing(self):
+        self.register()
+        policy = {"match": "REDIS_CONN_TIMEOUT", "assign_to": "Cache team", "escalate": True,
+                  "hourly_cost": 120, "baseline_minutes": 45}
+        self.assertEqual(self.client.put("/api/workspace/rules", json=policy).status_code, 200)
+        self.create_doc()
+        first = self.create_ticket()
+        self.assertEqual(first["assignee"], "Cache team")
+        for _ in range(2):
+            self.create_ticket()
+        path = "/api/tickets/" + first["id"]
+        source = self.client.post(path + "/analyze").json()["citations"][0]
+        self.client.post(path + "/attempt", json={"worked": True, "minutes": 30, "document_id": source["id"]})
+        self.client.patch(path, json={"status": "resolved"})
+        data = self.client.get("/api/intelligence").json()
+        self.assertTrue(data["groups"][0]["surge"])
+        self.assertEqual(data["metrics"]["cost"], 60)
+        self.assertEqual(data["metrics"]["saved"], 15)
+        self.assertEqual(data["metrics"]["within_sla"], 1)
+        self.assertEqual(data["sources"][0]["wins"], 1)
+        self.assertEqual(data["links"][0]["source_id"], source["id"])
+        other = self.make_client()
+        self.register(other, username="second")
+        self.assertEqual(other.get("/api/intelligence").json()["groups"], [])
+        self.assertIsNone(self.create_ticket(other)["assignee"])
+
     def test_priority_uses_entire_active_queue_and_oldest_tie(self):
         self.register()
         dashboard = lambda: self.client.get("/api/dashboard").json()
@@ -306,6 +332,7 @@ class ResolveApiTest(unittest.TestCase):
         self.assertEqual(viewer.patch(f'/api/tickets/{ticket["id"]}', json={"status": "closed"}).status_code, 403)
         self.assertEqual(viewer.post(f'/api/tickets/{ticket["id"]}/fix', json=FIX | {"revision": ticket["updated_at"]}).status_code, 403)
         self.assertEqual(viewer.post("/api/documents", json=DOC).status_code, 403)
+        self.assertEqual(viewer.put("/api/workspace/rules", json={}).status_code, 403)
         self.assertEqual(viewer.get("/api/workspace/members").status_code, 403)
         self.assertEqual(viewer.post("/api/auth/register", json=register).status_code, 400)
         self.assertEqual(len(self.client.get("/api/workspace/members").json()), 2)

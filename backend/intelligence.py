@@ -1,9 +1,7 @@
-﻿"""Explainable technical fingerprints. Similarity is evidence overlap, not probability."""
+"""Explainable technical fingerprints. Similarity is evidence overlap, not probability."""
 
 import re
-from collections import Counter
-from datetime import datetime, timedelta, timezone
-from statistics import mean
+from datetime import datetime
 
 from .rag.retrieval import _codes, _tokens, sanitize_evidence
 
@@ -73,7 +71,8 @@ def recurrence(rows, now):
         prior = sum(7 <= age < 35 for age in ages)
         # Smoothed weekly Poisson rate with one prior event over one week.
         rate = (week + prior + 1) / 6
-        result.append({"key": key, "week": week, "previous": prior / 4,
+        deployments = sum(bool(fingerprint(t)["changes"]) for t in tickets)
+        result.append({"change_mentions": deployments, "key": key, "week": week, "previous": prior / 4,
                        "surge": week >= 3 and week > 2 * prior / 4,
                        "forecast": round(rate, 2),
                        "tickets": [{k: t[k] for k in ("id","title","status","created_at")} for t in tickets]})
