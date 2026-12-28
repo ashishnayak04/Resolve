@@ -4,6 +4,9 @@ import { ErrorBanner, Field, Loading, Modal } from './ui'
 import { fullDate, type Ticket } from './types'
 
 type History = {
+  cause: string | null
+  changes: { minutes_before: number; detail: string }[]
+  anchor: string
   features: Record<string, string[]>
   similar: { id: string; title: string; status: string; score: number; shared: string[] }[]
   events: { category: string; actor: string; detail: string; occurred_at: string }[]
@@ -50,6 +53,12 @@ export function IncidentHistory({ ticket, canWrite }: { ticket: Ticket; canWrite
     </details>
     <details><summary>Incident timeline</summary>
       {canWrite && <button className="button secondary compact" onClick={() => setMode('timeline')}>Add event</button>}
+      {data && <div className="cause-review">
+        <b>Root cause review</b>
+        <p>{data.cause || 'No confirmed cause recorded.'}</p>
+        {data.changes.length > 0 && <><p>Changes in the 24 hours before {fullDate(data.anchor)}. Timing alone cannot confirm a cause.</p>
+          {data.changes.map((change, index) => <p key={index}>{change.minutes_before} min earlier &middot; {change.detail}</p>)}</>}
+      </div>}
       <ol className="event-track">{data?.events.map((item, i) => <li key={i}><small>{fullDate(item.occurred_at)} &middot; {item.actor}</small>
         <b>{item.category.replace(/^ticket\./, '').replaceAll('_', ' ')}</b><p>{item.detail}</p></li>)}</ol>
       {data?.attempts.map(a => <div key={a.document_id} className="feature-row"><b>{a.worked ? 'Worked' : 'Failed'}</b><span>{a.title} &middot; {a.minutes} min &middot; {a.environment}</span></div>)}

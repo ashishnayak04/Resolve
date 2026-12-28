@@ -105,6 +105,12 @@ def browser_routes(browser: Browser, root: str) -> None:
     phone.get_by_role("link", name=re.compile("Checkout returning 503 after deploy")).click()
     expect(phone.get_by_role("heading", name="Checkout returning 503 after deploy")).to_be_visible()
     print("PASS mobile navigation, queue and ticket detail fit 390px viewport")
+    phone.get_by_role("button", name="Open navigation").click()
+    phone.get_by_role("link", name="Intelligence").click()
+    for tab in ("Patterns", "Knowledge graph", "Source health", "Impact"):
+        phone.get_by_role("button", name=tab, exact=True).click()
+        assert phone.evaluate("document.documentElement.scrollWidth <= window.innerWidth"), tab
+    screenshot(phone, "13-mobile-impact")
     mobile.close()
 
 
@@ -207,10 +213,12 @@ def demo_workflow(page: Page) -> None:
     page.get_by_role("link", name="Intelligence").click()
     page.locator("summary").filter(has_text="SCAN_PWR_07").click()
     expect(page.locator("details[open]").get_by_text("Next 7 days, estimated", exact=False)).to_be_visible()
+    expect(page.get_by_role("heading", name="Knowledge gaps \u00b7 0")).to_be_visible()
     screenshot(page, "10-patterns")
     page.get_by_role("button", name="Knowledge graph").click()
     page.get_by_role("button", name=re.compile("^scanner ")).click()
     expect(page.locator(".graph").get_by_role("link", name=re.compile("USB barcode"))).to_be_visible()
+    expect(page.locator(".graph svg path").first).to_be_attached()
     screenshot(page, "11-graph")
     page.get_by_role("button", name="Source health").click()
     expect(page.get_by_text("1 / 1 worked")).to_be_visible()

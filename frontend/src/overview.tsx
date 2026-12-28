@@ -21,6 +21,9 @@ export function Overview({ newTicket, canWrite, demo }: { demo: boolean; newTick
     <ErrorBanner message={resource.error} retry={resource.reload} />
     {resource.pending && <Loading label="Loading workspace activity…" />}
     {d && <>
+      {!!d.surges.length && <a className="surge-alert" href="#/intelligence"><Icon name="warn" size={18} />
+        <span><b>Repeat incident surge</b> &middot; {d.surges[0]}{d.surges.length > 1 && ' and ' + (d.surges.length - 1) + ' more'}</span>
+        <span>Review patterns &rarr;</span></a>}
       <section className="priority">
         <Signal />
         <div>

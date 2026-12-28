@@ -3,6 +3,7 @@
 from collections import defaultdict
 from datetime import datetime, timezone
 from statistics import mean
+import re
 
 from .intelligence import fingerprint, recurrence, ticket_rows
 from .schemas import Rules
@@ -32,6 +33,9 @@ def route(conn, org, ticket_id, title, description):
 
 def health(rows, now):
     bodies, titles = {}, defaultdict(list)
+    directives = defaultdict(dict)
+    opposite = {"enable": "disable", "increase": "decrease", "start": "stop"}
+    opposite.update({v: k for k, v in opposite.items()})
     results = []
     for d in rows:
         reasons = []
@@ -43,6 +47,12 @@ def health(rows, now):
             reasons.append("No verified ticket")
         if d["losses"] >= 2 and d["losses"] > d["wins"]:
             reasons.append("More failures than successes")
+        for verb, subject in re.findall(r"\b(enable|disable|increase|decrease|start|stop)\s+([^.;\n]{3,90})", d["content"].casefold()):
+            target = " ".join(_tokens(subject))
+            if target and opposite[verb] in directives[target]:
+                reasons.append("Opposing instruction in " + directives[target][opposite[verb]])
+            if target:
+                directives[target][verb] = d["title"]
         if body in bodies:
             reasons.append("Duplicate of " + bodies[body])
         bodies.setdefault(body, d["title"])
@@ -85,7 +95,7 @@ def report(conn, org):
         team["tickets"] += 1
         team["minutes"] += sum(a["minutes"] for a in outcomes.get(t["id"], []))
         summary = {key: t[key] for key in ("id", "title", "status")}
-        if t["abstained"] == "true":
+        if t["abstained"] == "true" and not t["published"]:
             gaps.append(summary)
         created = datetime.fromisoformat(t["created_at"])
         if t["resolved_at"]:

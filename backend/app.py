@@ -1062,6 +1062,13 @@ def create_app(
                 "SELECT count(*) FROM tickets WHERE organization_id=%s AND diagnosis IS NOT NULL", (org,),
             ).fetchone()["count"]
             knowledge = fixes.summary(conn, org)
+            current_time = datetime.now(timezone.utc)
+            recent_window = (current_time - timedelta(days=35)).isoformat(timespec="microseconds")
+            window = conn.execute(
+                """SELECT id,title,description,status,created_at FROM tickets
+                   WHERE organization_id=%s AND created_at >= %s""", (org, recent_window),
+            ).fetchall()
+            surges = [g["key"] for g in intelligence.recurrence(window, current_time) if g["surge"]]
             next_ticket = conn.execute(
                 """SELECT id, title, severity, status, assignee FROM tickets
                    WHERE organization_id=%s AND status IN ('open', 'in_progress')
@@ -1081,7 +1088,7 @@ def create_app(
             **{status: status_counts.get(status, 0) for status in DASHBOARD_STATUSES},
             "documents": documents, "analyzed": analyzed,
             "by_severity": {level: severity_counts.get(level, 0) for level in ("low", "medium", "high", "critical")},
-            "next_ticket": next_ticket, "fixes": knowledge,
+            "next_ticket": next_ticket, "fixes": knowledge, "surges": surges,
             "recent_tickets": [_ticket_data(row) for row in recent],
             "feedback": {rating: ratings.get(rating, 0) for rating in ("helpful", "not_helpful")},
         }

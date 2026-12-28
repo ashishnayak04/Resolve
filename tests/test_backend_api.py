@@ -128,10 +128,14 @@ class ResolveApiTest(unittest.TestCase):
         self.assertEqual(self.client.post(path + "/attempt", json=payload).status_code, 200)
         self.assertEqual(self.client.post(path + "/attempt", json=payload | {"minutes": 21}).status_code, 200)
         event = {"category": "deployment", "occurred_at": "2025-10-12T13:00:00Z", "detail": "Version 12"}
+        self.assertEqual(self.client.post(path + "/timeline", json=event | {
+            "category": "alert", "occurred_at": "2025-10-12T13:05:00Z", "detail": "Redis timeout",
+        }).status_code, 201)
         self.assertEqual(self.client.post(path + "/timeline", json=event).status_code, 201)
         history = self.client.get(path + "/history").json()
         self.assertEqual(history["similar"][0]["id"], second["id"])
         self.assertEqual(history["events"][0]["category"], "deployment")
+        self.assertEqual(history["changes"], [{"minutes_before": 5, "detail": "Version 12"}])
         self.assertEqual([a["minutes"] for a in history["attempts"]], [21])
         other = self.make_client()
         self.register(other, username="outside")
@@ -155,6 +159,7 @@ class ResolveApiTest(unittest.TestCase):
         self.client.patch(path, json={"status": "resolved"})
         data = self.client.get("/api/intelligence").json()
         self.assertTrue(data["groups"][0]["surge"])
+        self.assertIn("REDIS_CONN_TIMEOUT", self.client.get("/api/dashboard").json()["surges"])
         self.assertEqual(data["metrics"]["cost"], 60)
         self.assertEqual(data["metrics"]["saved"], 15)
         self.assertEqual(data["metrics"]["within_sla"], 1)

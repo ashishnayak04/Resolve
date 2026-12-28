@@ -1,5 +1,6 @@
 """Explainable technical fingerprints. Similarity is evidence overlap, not probability."""
 
+import math
 import re
 from datetime import datetime
 
@@ -58,8 +59,10 @@ def related(target, rows):
 
 def recurrence(rows, now):
     groups = {}
+    changes = {}
     for t in rows:
         features = fingerprint(t)
+        changes[t["id"]] = bool(features["changes"])
         key = signature(t, features)
         groups.setdefault(key, []).append(t)
     result = []
@@ -71,10 +74,10 @@ def recurrence(rows, now):
         prior = sum(7 <= age < 35 for age in ages)
         # Smoothed weekly Poisson rate with one prior event over one week.
         rate = (week + prior + 1) / 6
-        deployments = sum(bool(fingerprint(t)["changes"]) for t in tickets)
+        deployments = sum(changes[t["id"]] for t in tickets)
         result.append({"change_mentions": deployments, "key": key, "week": week, "previous": prior / 4,
                        "surge": week >= 3 and week > 2 * prior / 4,
-                       "forecast": round(rate, 2),
+                       "forecast": round(rate, 2), "repeat_chance": round(100 * (1 - math.exp(-rate))),
                        "tickets": [{k: t[k] for k in ("id","title","status","created_at")} for t in tickets]})
     return sorted(result, key=lambda g: (g["surge"], len(g["tickets"])), reverse=True)
 
@@ -82,6 +85,7 @@ def recurrence(rows, now):
 def ticket_rows(conn, org):
     return conn.execute(
         """SELECT id,title,description,created_at,status,severity,assignee,resolved_at,
+                  EXISTS(SELECT 1 FROM verified_fixes WHERE ticket_id=tickets.id) AS published,
                   diagnosis::jsonb->>'abstained' AS abstained
            FROM tickets WHERE organization_id=%s ORDER BY created_at DESC,id""", (org,),
     ).fetchall()
@@ -100,4 +104,20 @@ def history(conn, ticket):
            WHERE a.ticket_id=%s AND d.organization_id=%s ORDER BY recorded_at""",
         (ticket["id"], ticket["organization_id"]),
     ).fetchall()
-    return {**related(ticket, ticket_rows(conn, ticket["organization_id"])), "events": timeline, "attempts": attempts}
+    # Compare only recorded changes preceding the first alert (or ticket opening).
+    anchor = next((e["occurred_at"] for e in timeline if e["category"] == "alert"), ticket["created_at"])
+    changes = []
+    for e in timeline:
+        if e["category"] in ("deployment", "change"):
+            delta = (datetime.fromisoformat(anchor) - datetime.fromisoformat(e["occurred_at"])).total_seconds()
+            if 0 <= delta <= 86400:
+                changes.append({"minutes_before": round(delta / 60), "detail": e["detail"]})
+    cause = next((e["detail"] for e in reversed(timeline) if e["category"] == "cause"), None)
+    verified = conn.execute(
+        """SELECT d.content FROM verified_fixes v JOIN documents d ON d.id=v.document_id
+           WHERE v.ticket_id=%s AND d.organization_id=%s""", (ticket["id"], ticket["organization_id"]),
+    ).fetchone()
+    if verified and not cause:
+        cause = verified["content"].splitlines()[0].removeprefix("Cause: ")
+    return {**related(ticket, ticket_rows(conn, ticket["organization_id"])), "events": timeline,
+            "attempts": attempts, "cause": cause, "changes": changes, "anchor": anchor}
