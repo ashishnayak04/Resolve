@@ -1,125 +1,26 @@
-"""SQLite persistence: one short-lived connection per operation, WAL and foreign keys."""
-
-from __future__ import annotations
+"""PostgreSQL transactions and schema initialization."""
 
 import os
-import sqlite3
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Iterator
 from uuid import uuid4
 
-SCHEMA_VERSION = 1
+import psycopg
+from dotenv import dotenv_values
+from psycopg.rows import dict_row
 
-SCHEMA = """
-CREATE TABLE IF NOT EXISTS organizations (
-    id TEXT PRIMARY KEY,
-    name TEXT NOT NULL,
-    is_demo INTEGER NOT NULL DEFAULT 0 CHECK (is_demo IN (0,1)),
-    created_at TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS users (
-    id TEXT PRIMARY KEY,
-    organization_id TEXT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
-    name TEXT NOT NULL,
-    email TEXT UNIQUE COLLATE NOCASE NOT NULL,
-    password_hash TEXT,
-    role TEXT NOT NULL CHECK (role IN ('owner','admin','agent','viewer')),
-    created_at TEXT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS ix_users_org ON users(organization_id);
-CREATE TABLE IF NOT EXISTS sessions (
-    token_hash TEXT PRIMARY KEY,
-    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    expires_at INTEGER NOT NULL
-);
-CREATE INDEX IF NOT EXISTS ix_sessions_expires ON sessions(expires_at);
-CREATE INDEX IF NOT EXISTS ix_sessions_user ON sessions(user_id);
-CREATE TABLE IF NOT EXISTS invitations (
-    token_hash TEXT PRIMARY KEY,
-    organization_id TEXT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
-    email TEXT NOT NULL COLLATE NOCASE,
-    role TEXT NOT NULL CHECK (role IN ('admin','agent','viewer')),
-    expires_at INTEGER NOT NULL,
-    created_at TEXT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS ix_invites_org ON invitations(organization_id);
-CREATE TABLE IF NOT EXISTS tickets (
-    id TEXT PRIMARY KEY,
-    organization_id TEXT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
-    title TEXT NOT NULL,
-    description TEXT NOT NULL,
-    severity TEXT NOT NULL CHECK(severity IN ('low','medium','high','critical')),
-    status TEXT NOT NULL CHECK(status IN ('open','in_progress','resolved','closed')),
-    assignee TEXT,
-    diagnosis TEXT,
-    created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS ix_tickets_org_updated ON tickets(organization_id, updated_at DESC);
-CREATE INDEX IF NOT EXISTS ix_tickets_org_status ON tickets(organization_id, status);
-CREATE TABLE IF NOT EXISTS notes (
-    id TEXT PRIMARY KEY,
-    ticket_id TEXT NOT NULL REFERENCES tickets(id) ON DELETE CASCADE,
-    author_user_id TEXT NOT NULL REFERENCES users(id),
-    text TEXT NOT NULL,
-    created_at TEXT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS ix_notes_ticket_time ON notes(ticket_id, created_at);
-CREATE TABLE IF NOT EXISTS documents (
-    id TEXT PRIMARY KEY,
-    organization_id TEXT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
-    title TEXT NOT NULL,
-    content TEXT NOT NULL,
-    source TEXT NOT NULL DEFAULT '',
-    kind TEXT NOT NULL CHECK(kind IN ('runbook','log','incident','guide')),
-    created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS ix_documents_org_created ON documents(organization_id, created_at DESC);
-CREATE TABLE IF NOT EXISTS feedback (
-    id TEXT PRIMARY KEY,
-    ticket_id TEXT NOT NULL REFERENCES tickets(id) ON DELETE CASCADE,
-    user_id TEXT NOT NULL REFERENCES users(id),
-    rating TEXT NOT NULL CHECK(rating IN ('helpful','not_helpful')),
-    comment TEXT NOT NULL DEFAULT '',
-    created_at TEXT NOT NULL,
-    UNIQUE(ticket_id,user_id)
-);
-CREATE TABLE IF NOT EXISTS audit_events (
-    id TEXT PRIMARY KEY,
-    organization_id TEXT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
-    actor_user_id TEXT NOT NULL REFERENCES users(id),
-    action TEXT NOT NULL,
-    entity_type TEXT NOT NULL,
-    entity_id TEXT NOT NULL,
-    detail TEXT NOT NULL DEFAULT '',
-    created_at TEXT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS ix_audit_org_time ON audit_events(organization_id, created_at DESC);
-CREATE INDEX IF NOT EXISTS ix_audit_entity ON audit_events(organization_id, entity_type, entity_id, created_at);
-CREATE TABLE IF NOT EXISTS intake_tokens (
-    organization_id TEXT PRIMARY KEY REFERENCES organizations(id) ON DELETE CASCADE,
-    token_hash TEXT UNIQUE NOT NULL,
-    created_by TEXT NOT NULL REFERENCES users(id),
-    created_at TEXT NOT NULL,
-    last_used_at TEXT
-);
-CREATE TABLE IF NOT EXISTS intake_events (
-    organization_id TEXT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
-    external_id TEXT NOT NULL,
-    source TEXT NOT NULL DEFAULT '',
-    ticket_id TEXT NOT NULL REFERENCES tickets(id) ON DELETE CASCADE,
-    PRIMARY KEY (organization_id,external_id)
-);
-CREATE TABLE IF NOT EXISTS auth_limits (
-    key TEXT PRIMARY KEY,
-    attempts INTEGER NOT NULL,
-    window_end INTEGER NOT NULL
-);
-CREATE INDEX IF NOT EXISTS ix_auth_limits_expiry ON auth_limits(window_end);
-"""
+from .rag.index import index_document
+
+SCHEMA_VERSION = 2
+
+
+def database_url() -> str:
+    url = os.getenv("DATABASE_URL") or dotenv_values(Path(__file__).resolve().parents[1] / ".env").get("DATABASE_URL")
+    if not url:
+        raise RuntimeError("Set DATABASE_URL to the Resolve PostgreSQL database in .env or the environment.")
+    return url
 
 
 def now() -> str:
@@ -131,37 +32,33 @@ def new_id() -> str:
 
 
 class Database:
-    def __init__(self, path: str | os.PathLike[str]) -> None:
-        self.path = Path(path).expanduser().resolve()
+    def __init__(self, url: str | None = None) -> None:
+        self._url = url
 
     @contextmanager
-    def connect(self, *, write: bool = False) -> Iterator[sqlite3.Connection]:
-        connection = sqlite3.connect(self.path, timeout=10, isolation_level=None)
-        connection.row_factory = sqlite3.Row
-        try:
-            connection.execute("PRAGMA foreign_keys = ON")
-            connection.execute("PRAGMA busy_timeout = 10000")
-            connection.execute("PRAGMA synchronous = NORMAL")
-            connection.execute("BEGIN IMMEDIATE" if write else "BEGIN")
-            yield connection
-            connection.commit()
-        except BaseException:
-            connection.rollback()
-            raise
-        finally:
-            connection.close()
+    def connect(self, *, write: bool = False) -> Iterator[psycopg.Connection]:
+        with psycopg.connect(self._url or database_url(), row_factory=dict_row, connect_timeout=5) as conn:
+            conn.execute("SET LOCAL lock_timeout = '10s'")
+            if write:
+                # Serialize multi-statement checks and writes across server processes.
+                conn.execute("SELECT pg_advisory_xact_lock(746521, hashtext(current_schema()))")
+            else:
+                conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+            yield conn
 
     def initialize(self) -> None:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        connection = sqlite3.connect(self.path, timeout=10, isolation_level=None)
-        try:
-            connection.execute("PRAGMA journal_mode = WAL")
-            connection.execute("PRAGMA foreign_keys = ON")
-            version = connection.execute("PRAGMA user_version").fetchone()[0]
-            if version > SCHEMA_VERSION:
-                raise RuntimeError("The database schema was created by a newer Resolve version.")
-            connection.executescript(
-                "BEGIN IMMEDIATE;\n" + SCHEMA + f"\nPRAGMA user_version={SCHEMA_VERSION};\nCOMMIT;"
-            )
-        finally:
-            connection.close()
+        with self.connect(write=True) as conn:
+            conn.execute("CREATE TABLE IF NOT EXISTS resolve_schema (id INTEGER PRIMARY KEY CHECK (id=1), version INTEGER NOT NULL)")
+            conn.execute("INSERT INTO resolve_schema VALUES (1, %s) ON CONFLICT DO NOTHING", (SCHEMA_VERSION,))
+            version = conn.execute("SELECT version FROM resolve_schema WHERE id=1").fetchone()["version"]
+            if version not in (1, SCHEMA_VERSION):
+                raise RuntimeError("Unsupported Resolve database schema version.")
+            conn.execute(Path(__file__).with_name("schema.sql").read_text(encoding="utf8"))
+            # Backfill older installations in the same transaction as the schema change.
+            for doc in conn.execute(
+                """SELECT id,title,content FROM documents d WHERE NOT EXISTS
+                   (SELECT 1 FROM document_terms i WHERE i.document_id=d.id)"""
+            ):
+                index_document(conn, doc["id"], doc["title"], doc["content"])
+            if version != SCHEMA_VERSION:
+                conn.execute("UPDATE resolve_schema SET version=%s WHERE id=1", (SCHEMA_VERSION,))

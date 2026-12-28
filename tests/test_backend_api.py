@@ -1,15 +1,13 @@
-"""Real FastAPI + durable SQLite + local RAG regression tests; no external services."""
+"""Real FastAPI + PostgreSQL + local RAG regression tests."""
 
 import json
 import os
-import sqlite3
-import tempfile
 import unittest
-from pathlib import Path
 from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
+from backend.sandbox import isolated_database
 from backend.app import COOKIE, create_app
 
 PASSWORD = "a-not-real-demo-password"
@@ -31,12 +29,19 @@ TICKET = {
 }
 
 
+FIX = {
+    "title": "Checkout 503 REDIS_CONN_TIMEOUT",
+    "cause": "The checkout Redis endpoint was misconfigured after deployment.",
+    "resolution": "Restore the approved Redis endpoint configuration.",
+    "verification": "Confirm checkout returns HTTP 200.",
+    "verified": True,
+}
+
+
 class ResolveApiTest(unittest.TestCase):
     def setUp(self):
-        directory = tempfile.TemporaryDirectory()
-        self.addCleanup(directory.cleanup)
-        self.path = Path(directory.name) / "test.sqlite3"
-        self.app = create_app(self.path, demo_enabled=True)
+        self.url = self.enterContext(isolated_database())
+        self.app = create_app(self.url, demo_enabled=True)
         self.client = self.make_client()
 
     def make_client(self, app=None, base_url="http://testserver"):
@@ -63,6 +68,69 @@ class ResolveApiTest(unittest.TestCase):
         self.assertEqual(response.status_code, 201, response.text)
         return response.json()
 
+    def test_review_publish_and_independent_reuse(self):
+        self.register()
+        ticket = self.create_ticket()
+        path = "/api/tickets/" + ticket["id"]
+        payload = FIX | {"revision": ticket["updated_at"]}
+        for changes in [{"verified": False}, {"cause": "password=do-not-publish"}, {"resolution": "Drop database customer"}]:
+            self.assertEqual(self.client.post(path + "/fix", json=payload | changes).status_code, 422)
+        other = self.make_client()
+        self.register(other, username="unrelated")
+        self.assertEqual(other.post(path + "/fix", json=payload).status_code, 404)
+        self.client.post(path + "/notes", json={"text": "Internal notes stay private to the ticket."})
+        self.assertEqual(self.client.post(path + "/fix", json=payload).status_code, 409)
+        payload["revision"] = self.client.get(path).json()["updated_at"]
+        saved = self.client.post(path + "/fix", json=payload)
+        self.assertEqual(saved.status_code, 201, saved.text)
+        self.assertEqual(saved.json()["status"], "resolved")
+        doc = "/api/documents/" + saved.json()["fix_id"]
+        self.assertNotIn("Internal notes", self.client.get(doc).text)
+        self.assertEqual(self.client.get(doc).json()["origin_ticket"], ticket["id"])
+        self.assertEqual(self.client.put(doc, json=DOC).status_code, 409)
+        self.assertEqual(other.get(doc).status_code, 404)
+        self.assertTrue(other.post("/api/search", json={"query": FIX["title"]}).json()["abstained"])
+        self.assertEqual(self.client.post(path + "/fix", json=payload).status_code, 409)
+        self.assertTrue(self.client.post(path + "/analyze").json()["abstained"])
+        repeat = self.create_ticket()
+        for _ in range(2):
+            result = self.client.post("/api/tickets/" + repeat["id"] + "/analyze").json()
+            self.assertIn(FIX["resolution"], result["steps"])
+        self.assertEqual(self.client.get("/api/dashboard").json()["fixes"], {"published": 1, "cited_tickets": 1})
+        self.assertEqual(other.get("/api/dashboard").json()["fixes"]["published"], 0)
+        self.assertEqual(self.client.delete(doc).status_code, 204)
+        self.assertIsNone(self.client.get(path).json()["fix_id"])
+        self.assertEqual(self.client.get("/api/dashboard").json()["fixes"]["cited_tickets"], 0)
+
+    def test_index_backfill_and_replacement(self):
+        self.register()
+        doc = self.create_doc()
+        db = self.app.state.db
+        with db.connect(write=True) as conn:
+            conn.execute("DELETE FROM document_terms")
+            conn.execute("UPDATE resolve_schema SET version=1")
+        db.initialize()
+        self.assertFalse(self.client.post("/api/search", json={"query": FIX["title"]}).json()["abstained"])
+        replacement = DOC | {"title": "Thermal printer", "content": "Cause: Printer paper jam. Resolution: Check thermal printer rollers."}
+        self.assertEqual(self.client.put("/api/documents/" + doc["id"], json=replacement).status_code, 200)
+        self.assertTrue(self.client.post("/api/search", json={"query": FIX["title"]}).json()["abstained"])
+        self.assertFalse(self.client.post("/api/search", json={"query": "thermal printer jam"}).json()["abstained"])
+
+    def test_priority_uses_entire_active_queue_and_oldest_tie(self):
+        self.register()
+        dashboard = lambda: self.client.get("/api/dashboard").json()
+        self.assertIsNone(dashboard()["next_ticket"])
+        first = self.create_ticket()
+        second = self.create_ticket()
+        for i in range(7):
+            self.client.post("/api/tickets", json={**TICKET, "title": f"Minor issue {i}", "severity": "low"})
+        self.assertEqual(dashboard()["next_ticket"]["id"], first["id"])
+        self.client.patch("/api/tickets/" + first["id"], json={"status": "resolved"})
+        self.assertEqual(dashboard()["next_ticket"]["id"], second["id"])
+        other = self.make_client()
+        self.register(other, username="another")
+        self.assertIsNone(other.get("/api/dashboard").json()["next_ticket"])
+
     def test_health_auth_required_registration_persistence_logout_login(self):
         self.assertEqual(self.client.get("/api/health").json(), {"status": "ok"})
         self.assertEqual(self.client.get("/api/ready").json(), {"status": "ready"})
@@ -76,17 +144,13 @@ class ResolveApiTest(unittest.TestCase):
         token = self.client.cookies.get(COOKIE)
         self.assertTrue(token)
         self.assertNotIn("password_hash", user)
-        store = sqlite3.connect(self.path)
-        try:
-            self.assertEqual(store.execute("PRAGMA journal_mode").fetchone()[0], "wal")
-            password_hash = store.execute("SELECT password_hash FROM users").fetchone()[0]
-            token_hash = store.execute("SELECT token_hash FROM sessions").fetchone()[0]
+        with self.app.state.db.connect() as store:
+            password_hash = store.execute("SELECT password_hash FROM users").fetchone()["password_hash"]
+            token_hash = store.execute("SELECT token_hash FROM sessions").fetchone()["token_hash"]
             self.assertNotIn(PASSWORD, password_hash)
             self.assertNotEqual(token, token_hash)
-        finally:
-            store.close()
         ticket_id = self.create_ticket()["id"]
-        second_app = create_app(self.path, demo_enabled=True)
+        second_app = create_app(self.url, demo_enabled=True)
         restarted = self.make_client(second_app)
         restarted.cookies.set(COOKIE, token)
         self.assertEqual(restarted.get(f"/api/tickets/{ticket_id}").status_code, 200)
@@ -189,7 +253,7 @@ class ResolveApiTest(unittest.TestCase):
         other_demo = self.make_client()
         self.assertEqual(other_demo.post("/api/auth/demo").status_code, 201)
         self.assertEqual(other_demo.get(f'/api/tickets/{tickets[0]["id"]}').status_code, 404)
-        no_demo = self.make_client(create_app(self.path, demo_enabled=False))
+        no_demo = self.make_client(create_app(self.url, demo_enabled=False))
         self.assertEqual(no_demo.post("/api/auth/demo").status_code, 404)
         no_demo.cookies.set(COOKIE, self.client.cookies.get(COOKIE))
         self.assertEqual(no_demo.get("/api/auth/me").status_code, 401)
@@ -217,6 +281,7 @@ class ResolveApiTest(unittest.TestCase):
         self.assertEqual(success.json()["organization_id"], owner["organization_id"])
         self.assertEqual(viewer.get(f'/api/tickets/{ticket["id"]}').status_code, 200)
         self.assertEqual(viewer.patch(f'/api/tickets/{ticket["id"]}', json={"status": "closed"}).status_code, 403)
+        self.assertEqual(viewer.post(f'/api/tickets/{ticket["id"]}/fix', json=FIX | {"revision": ticket["updated_at"]}).status_code, 403)
         self.assertEqual(viewer.post("/api/documents", json=DOC).status_code, 403)
         self.assertEqual(viewer.get("/api/workspace/members").status_code, 403)
         self.assertEqual(viewer.post("/api/auth/register", json=register).status_code, 400)
@@ -251,8 +316,8 @@ class ResolveApiTest(unittest.TestCase):
         self.assertNotEqual(outsider_create.json()["id"], first.json()["id"])
         self.assertEqual(len(self.client.get("/api/tickets").json()), 1)
         self.assertEqual(outsider.get("/api/tickets/" + first.json()["id"]).status_code, 404)
-        with sqlite3.connect(self.path) as connection:
-            self.assertNotIn(token, [row[0] for row in connection.execute("SELECT token_hash FROM intake_tokens")])
+        with self.app.state.db.connect() as connection:
+            self.assertNotIn(token, [row["token_hash"] for row in connection.execute("SELECT token_hash FROM intake_tokens")])
         new_token = self.client.post("/api/workspace/intake").json()["token"]
         self.assertEqual(sender.post(path, json=intake, headers=headers).status_code, 401)
         self.assertEqual(self.client.delete("/api/workspace/intake").status_code, 204)
@@ -275,9 +340,9 @@ class ResolveApiTest(unittest.TestCase):
     def test_signed_in_real_production_configuration(self):
         with patch.dict(os.environ, {"RESOLVE_ENV": "production", "RESOLVE_PUBLIC_ORIGIN": "http://public.test"}):
             with self.assertRaises(RuntimeError):
-                create_app(self.path)
+                create_app(self.url)
         with patch.dict(os.environ, {"RESOLVE_ENV": "production", "RESOLVE_PUBLIC_ORIGIN": "https://resolve.test", "RESOLVE_DEMO": "0", "RESOLVE_SIGNUP": "1"}):
-            production = self.make_client(create_app(self.path), base_url="https://resolve.test")
+            production = self.make_client(create_app(self.url), base_url="https://resolve.test")
             self.assertEqual(production.post("/api/auth/demo").status_code, 404)
             response = self.register(production)
             self.assertIn("Secure", response.headers["set-cookie"])
@@ -300,7 +365,7 @@ class ResolveApiTest(unittest.TestCase):
 
         def changed_source(query, docs):
             with self.app.state.db.connect(write=True) as conn:
-                conn.execute("UPDATE documents SET updated_at=? WHERE id=?", ("2026-12-25T00:00:00Z", doc["id"]))
+                conn.execute("UPDATE documents SET updated_at=%s WHERE id=%s", ("2026-12-25T00:00:00Z", doc["id"]))
             return forged
 
         with patch("backend.app.rag.retrieve_and_answer", side_effect=changed_source):
@@ -349,7 +414,7 @@ class ResolveApiTest(unittest.TestCase):
     def test_production_registration_is_closed_unless_opted_in(self):
         with patch.dict(os.environ, {"RESOLVE_ENV": "production", "RESOLVE_PUBLIC_ORIGIN": "https://resolve.test"}):
             os.environ.pop("RESOLVE_SIGNUP", None)
-            production = self.make_client(create_app(self.path), base_url="https://resolve.test")
+            production = self.make_client(create_app(self.url), base_url="https://resolve.test")
             self.assertFalse(production.get("/api/config").json()["signup_enabled"])
             denied = production.post("/api/auth/register", json={
                 "name": "Example", "email": "alex@test.example", "password": PASSWORD, "organization": "Test",
@@ -361,7 +426,7 @@ class ResolveApiTest(unittest.TestCase):
         demo = self.make_client()
         expired = demo.post("/api/auth/demo").json()["organization_id"]
         with self.app.state.db.connect(write=True) as connection:
-            connection.execute("UPDATE organizations SET created_at=? WHERE id=?", ("2020-01-01T00:00:00Z", expired))
+            connection.execute("UPDATE organizations SET created_at=%s WHERE id=%s", ("2020-01-01T00:00:00Z", expired))
         fresh = self.make_client().post("/api/auth/demo")
         self.assertEqual(fresh.status_code, 201, fresh.text)
         self.assertEqual(demo.get("/api/auth/me").status_code, 401)

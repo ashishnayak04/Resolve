@@ -4,7 +4,8 @@ from __future__ import annotations
 import json
 from collections import Counter
 from time import perf_counter
-from .rag import _rank, retrieve_and_answer
+from .rag import retrieve_and_answer
+from .rag.retrieval import _rank
 
 
 def _doc(id: str, title: str, kind: str, content: str) -> dict:
@@ -85,7 +86,7 @@ def benchmark() -> dict:
             correct_abstentions += int(result["abstained"])
         else:
             for mode, baseline in (("raw_term_frequency", True), ("weighted_lexical", False)):
-                ranked = [match.passage.document["id"] for match in _rank(query, DOCUMENTS, baseline=baseline, semantic_enabled=False)[0]]
+                ranked = [match.passage.document["id"] for match in _rank(query, DOCUMENTS, baseline=baseline)]
                 if expected in ranked:
                     position = ranked.index(expected) + 1
                     totals[mode]["recall_at_1"] += int(position == 1)

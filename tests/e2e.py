@@ -1,4 +1,4 @@
-"""Run the built SPA through Uvicorn, real Chromium, and an isolated SQLite DB."""
+"""Run the built SPA through Uvicorn, real Chromium, and an isolated PostgreSQL schema."""
 
 from __future__ import annotations
 
@@ -18,6 +18,8 @@ from playwright.sync_api import Browser, Page, expect, sync_playwright
 
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from backend.sandbox import isolated_database
 
 
 def screenshot(page: Page, label: str) -> None:
@@ -67,6 +69,8 @@ def browser_routes(browser: Browser, root: str) -> None:
 
     # The following tests use supported UI flows and normal API response assertions.
     # Assertions are tied to user-facing controls, not CSS classes.
+    expect(page.get_by_role("link", name="Open ticket", exact=True)).to_be_visible()
+    screenshot(page, "01-overview")
     demo_workflow(page)
     account_workflow(browser, root, page)
     assert not errors, f"Unexpected page errors: {errors}"
@@ -84,6 +88,8 @@ def browser_routes(browser: Browser, root: str) -> None:
     assert phone.evaluate("document.documentElement.scrollWidth <= window.innerWidth"), (
         "Dashboard overflows the mobile viewport"
     )
+    expect(phone.get_by_role("link", name="Open ticket", exact=True)).to_be_visible()
+    screenshot(phone, "01-mobile-overview")
     phone.get_by_role("button", name="Open navigation").click()
     phone.get_by_role("navigation", name="Workspace navigation").get_by_role(
         "link", name="Ticket queue"
@@ -104,11 +110,12 @@ def browser_routes(browser: Browser, root: str) -> None:
 
 def demo_workflow(page: Page) -> None:
     checkout = "Checkout returning 503 after deploy"
-    page.get_by_role("link", name=re.compile(checkout)).click()
+    page.get_by_role("link", name="Open ticket", exact=True).click()
     expect(page.get_by_role("heading", name=checkout)).to_be_visible()
     screenshot(page, "02-ticket-queue")
     page.get_by_role("button", name="Run investigation").click()
     expect(page.get_by_text("Evidence found", exact=True)).to_be_visible()
+    expect(page.get_by_role("meter", name="Retrieval signal")).to_be_in_viewport()
     expect(page.get_by_role("heading", name="Suggested next checks")).to_be_visible()
     source = page.get_by_role("button", name=re.compile(r"Checkout 503 after Redis"))
     expect(source).to_be_visible()
@@ -159,6 +166,29 @@ def demo_workflow(page: Page) -> None:
     expect(page.get_by_role("heading", name="Suggested next checks")).to_have_count(0)
     screenshot(page, "05-abstention")
     print("PASS missing evidence produces abstention instead of a fabricated fix")
+    page.get_by_role("button", name="Share verified fix").click()
+    form = page.get_by_role("dialog", name="Share a verified fix")
+    form.get_by_role("button", name="Fill sample fix").click()
+    form.get_by_role("checkbox").check()
+    screenshot(page, "07-review")
+    form.get_by_role("button", name="Resolve and publish").click()
+    expect(page.get_by_role("link", name="View published fix")).to_be_visible()
+    page.reload()
+    page.get_by_role("button", name="Create repeat incident").click()
+    expect(page.get_by_role("heading", name="Second tablet reports SCAN_PWR_07")).to_be_visible()
+    page.get_by_role("button", name="Run investigation").click()
+    expect(page.get_by_text("Evidence found", exact=True)).to_be_visible()
+    expect(page.get_by_text("Restore the approved USB power profile for the warehouse tablet.", exact=True)).to_be_visible()
+    page.get_by_role("button", name=re.compile("USB barcode scanner disconnects")).click()
+    page.locator("blockquote").scroll_into_view_if_needed()
+    screenshot(page, "08-reuse")
+    page.get_by_role("link", name="Open full source").click()
+    page.get_by_role("link", name=re.compile("Open original ticket")).click()
+    expect(page.get_by_role("heading", name=unknown)).to_be_visible()
+    page.get_by_role("link", name="Overview", exact=True).click()
+    expect(page.locator(".fix-counts strong")).to_have_text(["1", "1"])
+    screenshot(page, "09-outcome")
+    print("PASS publish a reviewed fix, cite it on a second ticket and trace it back")
 
 
 def account_workflow(browser: Browser, root: str, demo: Page) -> None:
@@ -336,9 +366,8 @@ def main() -> None:
         raise RuntimeError("Build the frontend before running browser acceptance.")
     port = local_port()
     root = f"http://localhost:{port}"
-    with tempfile.TemporaryDirectory(prefix="resolve-e2e-") as tmp:
+    with isolated_database() as url, tempfile.TemporaryDirectory(prefix="resolve-e2e-") as tmp:
         log_path = Path(tmp) / "server.log"
-        db_path = Path(tmp) / "resolve.sqlite3"
         static_dir = Path(tmp) / "dist"
         shutil.copytree(ROOT / "frontend/dist", static_dir)
         env = {
@@ -346,9 +375,7 @@ def main() -> None:
             "RESOLVE_ENV": "production",
             "RESOLVE_DEMO": "1",
             "RESOLVE_SIGNUP": "1",
-            "RESOLVE_LOCAL_MODEL_URL": "",
-            "RESOLVE_EMBEDDING_MODEL": "",
-            "RESOLVE_DB": str(db_path),
+            "DATABASE_URL": url,
             "RESOLVE_PUBLIC_ORIGIN": root,
             "RESOLVE_STATIC_DIR": str(static_dir),
         }

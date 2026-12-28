@@ -5,7 +5,7 @@ import hmac
 import json
 import os
 import secrets
-import sqlite3
+import psycopg
 import time
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
@@ -18,11 +18,12 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import rag
+from . import fixes, rag
+from .rag.index import candidates, index_document
 from .db import Database, SCHEMA_VERSION, new_id, now
 from .schemas import (
     Feedback, IntakeTicket, Invitation, Login, NewDocument, NewNote, NewTicket, Register,
-    Search, Severity, Status, UpdateTicket, WorkspaceUpdate,
+    PublishFix, Search, Severity, Status, UpdateTicket, WorkspaceUpdate,
 )
 from .seed import seed_demo
 
@@ -178,9 +179,9 @@ def _issue_session(conn, response: Response, user: dict, *, secure: bool) -> Non
     token = secrets.token_urlsafe(32)
     ttl = DEMO_TTL if user["is_demo"] else SESSION_TTL
     timestamp = int(time.time())
-    conn.execute("DELETE FROM sessions WHERE expires_at <= ?", (timestamp,))
+    conn.execute("DELETE FROM sessions WHERE expires_at <= %s", (timestamp,))
     conn.execute(
-        "INSERT INTO sessions (token_hash,user_id,expires_at) VALUES(?,?,?)",
+        "INSERT INTO sessions (token_hash,user_id,expires_at) VALUES(%s,%s,%s)",
         (_token_hash(token), user["id"], timestamp + ttl),
     )
     response.set_cookie(COOKIE, token, max_age=ttl, httponly=True, secure=secure, samesite="lax", path="/")
@@ -189,13 +190,13 @@ def _issue_session(conn, response: Response, user: dict, *, secure: bool) -> Non
 def _audit(conn, user, action, entity_type, entity_id, detail="") -> None:
     conn.execute(
         """INSERT INTO audit_events (id,organization_id,actor_user_id,action,entity_type,entity_id,detail,created_at)
-           VALUES(?,?,?,?,?,?,?,?)""",
+           VALUES(%s,%s,%s,%s,%s,%s,%s,%s)""",
         (new_id(), user["organization_id"], user["id"], action, entity_type, entity_id, detail, now()),
     )
 
 
 def _ticket_row(conn, org_id, ticket_id):
-    row = conn.execute("SELECT * FROM tickets WHERE id=? AND organization_id=?", (ticket_id, org_id)).fetchone()
+    row = conn.execute("SELECT * FROM tickets WHERE id=%s AND organization_id=%s", (ticket_id, org_id)).fetchone()
     if row is None:
         raise HTTPException(404, "Ticket not found.")
     return row
@@ -215,14 +216,17 @@ def _ticket_detail(conn, user, ticket_id):
     notes = conn.execute(
         """SELECT n.id,n.text,u.name AS author,n.created_at FROM notes n
            JOIN users u ON n.author_user_id=u.id
-           WHERE n.ticket_id=? ORDER BY n.created_at,n.id""",
+           WHERE n.ticket_id=%s ORDER BY n.created_at,n.id""",
         (ticket_id,),
     ).fetchall()
     feedback = conn.execute(
-        "SELECT rating,comment,created_at FROM feedback WHERE ticket_id=? AND user_id=?",
+        "SELECT rating,comment,created_at FROM feedback WHERE ticket_id=%s AND user_id=%s",
         (ticket_id, user["id"]),
     ).fetchone()
-    return _ticket_data(ticket, notes, feedback)
+    published = conn.execute(
+        "SELECT document_id FROM verified_fixes WHERE ticket_id=%s", (ticket_id,),
+    ).fetchone()
+    return _ticket_data(ticket, notes, feedback) | {"fix_id": published["document_id"] if published else None}
 
 
 def _doc_data(row):
@@ -231,16 +235,9 @@ def _doc_data(row):
     return result
 
 
-def _docs(conn, org):
-    return [_doc_data(row) for row in conn.execute(
-        "SELECT * FROM documents WHERE organization_id=? ORDER BY created_at DESC,id",
-        (org,),
-    )]
-
-
 def _knowledge_revision(conn, org):
-    return tuple(tuple(row) for row in conn.execute(
-        "SELECT id,updated_at FROM documents WHERE organization_id=? ORDER BY id", (org,)
+    return tuple((row["id"], row["updated_at"]) for row in conn.execute(
+        "SELECT id,updated_at FROM documents WHERE organization_id=%s ORDER BY id", (org,)
     ))
 
 
@@ -305,22 +302,22 @@ def _number(value) -> float:
 
 def _clear_stale_diagnoses(conn, org: str) -> None:
     # Removing or replacing source evidence makes old generated text unverifiable.
-    conn.execute("UPDATE tickets SET diagnosis=NULL WHERE organization_id=? AND diagnosis IS NOT NULL", (org,))
+    conn.execute("UPDATE tickets SET diagnosis=NULL WHERE organization_id=%s AND diagnosis IS NOT NULL", (org,))
 
 
 def _limit(db: Database, bucket: str, subject: str, max_attempts: int, seconds: int) -> None:
     timestamp = int(time.time())
     key = bucket + ":" + _token_hash(subject)
     with db.connect(write=True) as conn:
-        conn.execute("DELETE FROM auth_limits WHERE window_end <= ?", (timestamp,))
-        row = conn.execute("SELECT attempts,window_end FROM auth_limits WHERE key=?", (key,)).fetchone()
+        conn.execute("DELETE FROM auth_limits WHERE window_end <= %s", (timestamp,))
+        row = conn.execute("SELECT attempts,window_end FROM auth_limits WHERE key=%s", (key,)).fetchone()
         if row is not None and row["attempts"] >= max_attempts:
             raise HTTPException(429, "Too many requests. Try again later.", headers={
                 "Retry-After": str(row["window_end"] - timestamp),
             })
         conn.execute(
-            """INSERT INTO auth_limits (key,attempts,window_end) VALUES(?,1,?)
-               ON CONFLICT(key) DO UPDATE SET attempts=attempts+1""",
+            """INSERT INTO auth_limits (key,attempts,window_end) VALUES(%s,1,%s)
+               ON CONFLICT(key) DO UPDATE SET attempts=auth_limits.attempts+1""",
             (key, timestamp + seconds),
         )
 
@@ -331,7 +328,7 @@ def _client(request: Request) -> str:
 
 
 def create_app(
-    database_path: str | os.PathLike[str] | None = None,
+    database_url: str | None = None,
     *,
     demo_enabled: bool | None = None,
     secure_cookies: bool | None = None,
@@ -364,7 +361,7 @@ def create_app(
     if production and not secure_cookies:
         raise RuntimeError("Production sessions require Secure cookies.")
     public_signup = os.getenv("RESOLVE_SIGNUP", "0" if production else "1") == "1"
-    db = Database(database_path or os.getenv("RESOLVE_DB", "data/resolve.sqlite3"))
+    db = Database(database_url)
 
     @asynccontextmanager
     async def lifespan(app):
@@ -395,7 +392,7 @@ def create_app(
             raise HTTPException(401, "Sign in to continue.")
         with db.connect() as conn:
             row = conn.execute(
-                USER_QUERY + " JOIN sessions s ON s.user_id=u.id WHERE s.token_hash=? AND s.expires_at>?",
+                USER_QUERY + " JOIN sessions s ON s.user_id=u.id WHERE s.token_hash=%s AND s.expires_at>%s",
                 (_token_hash(token), int(time.time())),
             ).fetchone()
         if row is None or (row["is_demo"] and not demo_enabled):
@@ -426,11 +423,11 @@ def create_app(
     def ready():
         try:
             with db.connect() as conn:
-                version = conn.execute("PRAGMA user_version").fetchone()[0]
+                version = conn.execute("SELECT version FROM resolve_schema WHERE id=1").fetchone()["version"]
                 if version != SCHEMA_VERSION:
                     return JSONResponse({"status": "not_ready"}, status_code=503)
                 conn.execute("SELECT id FROM organizations LIMIT 1").fetchone()
-        except sqlite3.Error:
+        except psycopg.Error:
             return JSONResponse({"status": "not_ready"}, status_code=503)
         return {"status": "ready"}
 
@@ -454,27 +451,27 @@ def create_app(
                 if payload.invite_token:
                     link = _token_hash(payload.invite_token)
                     invitation = conn.execute(
-                        "SELECT * FROM invitations WHERE token_hash=? AND email=? AND expires_at>?",
+                        "SELECT * FROM invitations WHERE token_hash=%s AND email=%s AND expires_at>%s",
                         (link, payload.email, int(time.time())),
                     ).fetchone()
                     if invitation is None:
                         raise HTTPException(400, "This invitation is invalid, expired or for another email.")
                     org_id, role = invitation["organization_id"], invitation["role"]
-                    conn.execute("DELETE FROM invitations WHERE token_hash=?", (link,))
+                    conn.execute("DELETE FROM invitations WHERE token_hash=%s", (link,))
                 else:
                     conn.execute(
-                        "INSERT INTO organizations(id,name,is_demo,created_at) VALUES(?,?,0,?)",
+                        "INSERT INTO organizations(id,name,is_demo,created_at) VALUES(%s,%s,0,%s)",
                         (org_id, payload.organization, timestamp),
                     )
                 conn.execute(
                     """INSERT INTO users(id,organization_id,name,email,password_hash,role,created_at)
-                       VALUES(?,?,?,?,?,?,?)""",
+                       VALUES(%s,%s,%s,%s,%s,%s,%s)""",
                     (user_id, org_id, payload.name, payload.email, hashed, role, timestamp),
                 )
-                user = _to_user(conn.execute(USER_QUERY + " WHERE u.id=?", (user_id,)).fetchone())
+                user = _to_user(conn.execute(USER_QUERY + " WHERE u.id=%s", (user_id,)).fetchone())
                 _issue_session(conn, response, user, secure=secure_cookies)
                 _audit(conn, user, "workspace.joined" if payload.invite_token else "workspace.created", "workspace", org_id)
-        except sqlite3.IntegrityError as error:
+        except psycopg.IntegrityError as error:
             if "users.email" not in str(error):
                 raise
             raise HTTPException(409, "An account already exists for that email.") from None
@@ -485,14 +482,14 @@ def create_app(
         _limit(db, "login-ip", _client(request), 40, 15 * 60)
         _limit(db, "login-email", payload.email, 12, 15 * 60)
         with db.connect() as conn:
-            row = conn.execute(USER_QUERY + " WHERE u.email=?", (payload.email,)).fetchone()
+            row = conn.execute(USER_QUERY + " WHERE u.email=%s", (payload.email,)).fetchone()
         digest = row["password_hash"] if row is not None and row["password_hash"] else DUMMY_HASH
         valid = _verify_password(payload.password, digest)
         if not valid or row is None or row["is_demo"]:
             raise HTTPException(401, "Email or password is incorrect.")
         user = _to_user(row)
         with db.connect(write=True) as conn:
-            conn.execute("DELETE FROM auth_limits WHERE key=?", ("login-email:" + _token_hash(payload.email),))
+            conn.execute("DELETE FROM auth_limits WHERE key=%s", ("login-email:" + _token_hash(payload.email),))
             _issue_session(conn, response, user, secure=secure_cookies)
         return user
 
@@ -506,15 +503,15 @@ def create_app(
         with db.connect(write=True) as conn:
             # Demo sessions are disposable. Reclaim expired workspaces without touching real ones.
             older = (datetime.now(timezone.utc) - timedelta(hours=24)).isoformat(timespec="microseconds")
-            conn.execute("DELETE FROM organizations WHERE is_demo=1 AND created_at<?", (older,))
-            conn.execute("INSERT INTO organizations VALUES(?,?,1,?)", (org_id, "Northstar Operations", timestamp))
+            conn.execute("DELETE FROM organizations WHERE is_demo=1 AND created_at<%s", (older,))
+            conn.execute("INSERT INTO organizations VALUES(%s,%s,1,%s)", (org_id, "Northstar Operations", timestamp))
             conn.execute(
                 """INSERT INTO users(id,organization_id,name,email,password_hash,role,created_at)
-                   VALUES(?,?,?,?,NULL,'owner',?)""",
+                   VALUES(%s,%s,%s,%s,NULL,'owner',%s)""",
                 (user_id, org_id, "Demo Analyst", email, timestamp),
             )
             seed_demo(conn, org_id, user_id)
-            user = _to_user(conn.execute(USER_QUERY + " WHERE u.id=?", (user_id,)).fetchone())
+            user = _to_user(conn.execute(USER_QUERY + " WHERE u.id=%s", (user_id,)).fetchone())
             _issue_session(conn, response, user, secure=secure_cookies)
         return user
 
@@ -523,7 +520,7 @@ def create_app(
         token = request.cookies.get(COOKIE, "")
         if 32 <= len(token) <= 128:
             with db.connect(write=True) as conn:
-                conn.execute("DELETE FROM sessions WHERE token_hash=?", (_token_hash(token),))
+                conn.execute("DELETE FROM sessions WHERE token_hash=%s", (_token_hash(token),))
         response.delete_cookie(COOKIE, path="/", secure=secure_cookies, httponly=True, samesite="lax")
         return None
 
@@ -535,7 +532,7 @@ def create_app(
     def members(user: Admin):
         with db.connect() as conn:
             rows = conn.execute(
-                "SELECT id,name,email,role,created_at FROM users WHERE organization_id=? ORDER BY created_at",
+                "SELECT id,name,email,role,created_at FROM users WHERE organization_id=%s ORDER BY created_at",
                 (user["organization_id"],),
             ).fetchall()
         return [dict(row) for row in rows]
@@ -544,7 +541,7 @@ def create_app(
     def rename_workspace(payload: WorkspaceUpdate, user: Admin):
         org = user["organization_id"]
         with db.connect(write=True) as conn:
-            conn.execute("UPDATE organizations SET name=? WHERE id=?", (payload.name, org))
+            conn.execute("UPDATE organizations SET name=%s WHERE id=%s", (payload.name, org))
             _audit(conn, user, "workspace.renamed", "workspace", org)
         return user | {"organization": payload.name}
 
@@ -560,12 +557,12 @@ def create_app(
         invitation_id = _token_hash(token)
         with db.connect(write=True) as conn:
             conn.execute(
-                "DELETE FROM invitations WHERE expires_at<=? OR (organization_id=? AND email=?)",
+                "DELETE FROM invitations WHERE expires_at<=%s OR (organization_id=%s AND email=%s)",
                 (timestamp, org, payload.email),
             )
             conn.execute(
                 """INSERT INTO invitations(token_hash,organization_id,email,role,expires_at,created_at)
-                   VALUES(?,?,?,?,?,?)""",
+                   VALUES(%s,%s,%s,%s,%s,%s)""",
                 (invitation_id, org, payload.email, payload.role, timestamp + 86400, now()),
             )
             _audit(conn, user, "member.invited", "workspace", org, f"Role: {payload.role}")
@@ -592,7 +589,7 @@ def create_app(
     def get_intake(user: Admin, request: Request):
         org = _intake_owner(user)
         with db.connect() as conn:
-            row = conn.execute("SELECT created_at,last_used_at FROM intake_tokens WHERE organization_id=?", (org,)).fetchone()
+            row = conn.execute("SELECT created_at,last_used_at FROM intake_tokens WHERE organization_id=%s", (org,)).fetchone()
         return _intake_info(row, normalized_origin or str(request.base_url).rstrip("/"))
 
     @api.post("/workspace/intake", status_code=201)
@@ -603,7 +600,7 @@ def create_app(
         with db.connect(write=True) as conn:
             conn.execute(
                 """INSERT INTO intake_tokens(organization_id,token_hash,created_by,created_at,last_used_at)
-                   VALUES(?,?,?,?,NULL)
+                   VALUES(%s,%s,%s,%s,NULL)
                    ON CONFLICT(organization_id) DO UPDATE SET token_hash=excluded.token_hash,
                    created_by=excluded.created_by,created_at=excluded.created_at,last_used_at=NULL""",
                 (org, _token_hash(token), user["id"], timestamp),
@@ -617,7 +614,7 @@ def create_app(
     def revoke_intake(user: Admin):
         org = _intake_owner(user)
         with db.connect(write=True) as conn:
-            changed = conn.execute("DELETE FROM intake_tokens WHERE organization_id=?", (org,)).rowcount
+            changed = conn.execute("DELETE FROM intake_tokens WHERE organization_id=%s", (org,)).rowcount
             if changed:
                 _audit(conn, user, "intake.revoked", "workspace", org)
         return None
@@ -633,7 +630,7 @@ def create_app(
         digest = _token_hash(token)
         with db.connect() as conn:
             grant = conn.execute(
-                "SELECT organization_id FROM intake_tokens WHERE token_hash=?", (digest,),
+                "SELECT organization_id FROM intake_tokens WHERE token_hash=%s", (digest,),
             ).fetchone()
         if grant is None:
             raise invalid
@@ -642,31 +639,31 @@ def create_app(
         timestamp = now()
         with db.connect(write=True) as conn:
             current = conn.execute(
-                "SELECT created_by FROM intake_tokens WHERE organization_id=? AND token_hash=?", (org, digest),
+                "SELECT created_by FROM intake_tokens WHERE organization_id=%s AND token_hash=%s", (org, digest),
             ).fetchone()
             if current is None:
                 raise invalid
             integration = {"organization_id": org, "id": current["created_by"]}
-            conn.execute("UPDATE intake_tokens SET last_used_at=? WHERE organization_id=?", (timestamp, org))
+            conn.execute("UPDATE intake_tokens SET last_used_at=%s WHERE organization_id=%s", (timestamp, org))
             if payload.external_id:
                 replay = conn.execute(
-                    "SELECT ticket_id FROM intake_events WHERE organization_id=? AND external_id=?",
+                    "SELECT ticket_id FROM intake_events WHERE organization_id=%s AND external_id=%s",
                     (org, payload.external_id),
                 ).fetchone()
                 if replay is not None:
                     response.status_code = 200
                     return _ticket_data(_ticket_row(conn, org, replay["ticket_id"])) | {"duplicate": True}
-            if conn.execute("SELECT count(*) FROM tickets WHERE organization_id=?", (org,)).fetchone()[0] >= MAX_TICKETS:
+            if conn.execute("SELECT count(*) FROM tickets WHERE organization_id=%s", (org,)).fetchone()["count"] >= MAX_TICKETS:
                 raise HTTPException(409, "This workspace has reached its 1000-ticket limit.")
             ticket_id = new_id()
             conn.execute(
                 """INSERT INTO tickets (id,organization_id,title,description,severity,status,assignee,created_at,updated_at)
-                   VALUES(?,?,?,?,?,'open',NULL,?,?)""",
+                   VALUES(%s,%s,%s,%s,%s,'open',NULL,%s,%s)""",
                 (ticket_id, org, payload.title, payload.description, payload.severity, timestamp, timestamp),
             )
             if payload.external_id:
                 conn.execute(
-                    "INSERT INTO intake_events(organization_id,external_id,source,ticket_id) VALUES(?,?,?,?)",
+                    "INSERT INTO intake_events(organization_id,external_id,source,ticket_id) VALUES(%s,%s,%s,%s)",
                     (org, payload.external_id, payload.source, ticket_id),
                 )
             _audit(conn, integration, "ticket.intake_received", "ticket", ticket_id, payload.source)
@@ -681,20 +678,20 @@ def create_app(
         limit: Annotated[int, Query(ge=1, le=200)] = 100,
         offset: Annotated[int, Query(ge=0, le=1000)] = 0,
     ):
-        conditions = ["organization_id=?"]
+        conditions = ["organization_id=%s"]
         values = [user["organization_id"]]
         if status:
-            conditions.append("status=?")
+            conditions.append("status=%s")
             values.append(status)
         if severity:
-            conditions.append("severity=?")
+            conditions.append("severity=%s")
             values.append(severity)
         if q and q.strip():
-            conditions.append("(instr(lower(title),lower(?))>0 OR instr(lower(description),lower(?))>0)")
+            conditions.append("(strpos(lower(title),lower(%s))>0 OR strpos(lower(description),lower(%s))>0)")
             values.extend([q.strip(), q.strip()])
         with db.connect() as conn:
             rows = conn.execute(
-                f"SELECT * FROM tickets WHERE {' AND '.join(conditions)} ORDER BY updated_at DESC,id LIMIT ? OFFSET ?",
+                f"SELECT * FROM tickets WHERE {' AND '.join(conditions)} ORDER BY updated_at DESC,id LIMIT %s OFFSET %s",
                 (*values, limit, offset),
             ).fetchall()
         return [_ticket_data(row) for row in rows]
@@ -703,11 +700,11 @@ def create_app(
     def create_ticket(payload: NewTicket, user: Writer):
         ticket_id, timestamp, org = new_id(), now(), user["organization_id"]
         with db.connect(write=True) as conn:
-            if conn.execute("SELECT count(*) FROM tickets WHERE organization_id=?", (org,)).fetchone()[0] >= MAX_TICKETS:
+            if conn.execute("SELECT count(*) FROM tickets WHERE organization_id=%s", (org,)).fetchone()["count"] >= MAX_TICKETS:
                 raise HTTPException(409, "This workspace has reached its 1000-ticket limit.")
             conn.execute(
                 """INSERT INTO tickets (id,organization_id,title,description,severity,status,assignee,created_at,updated_at)
-                   VALUES(?,?,?,?,?,?,?,?,?)""",
+                   VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
                 (ticket_id, org, payload.title, payload.description, payload.severity, payload.status,
                  payload.assignee, timestamp, timestamp),
             )
@@ -733,9 +730,9 @@ def create_app(
                 if {"title", "description"} & changes.keys():
                     changes["diagnosis"] = None
                 changes["updated_at"] = now()
-                updates = ",".join(f"{key}=?" for key in changes)
+                updates = ",".join(f"{key}=%s" for key in changes)
                 conn.execute(
-                    f"UPDATE tickets SET {updates} WHERE id=? AND organization_id=?",
+                    f"UPDATE tickets SET {updates} WHERE id=%s AND organization_id=%s",
                     (*changes.values(), ticket_id, org),
                 )
                 if "status" in changed_fields:
@@ -756,22 +753,33 @@ def create_app(
         org = user["organization_id"]
         with db.connect(write=True) as conn:
             ticket = _ticket_row(conn, org, ticket_id)
-            if conn.execute("SELECT count(*) FROM notes WHERE ticket_id=?", (ticket_id,)).fetchone()[0] >= MAX_NOTES:
+            if conn.execute("SELECT count(*) FROM notes WHERE ticket_id=%s", (ticket_id,)).fetchone()["count"] >= MAX_NOTES:
                 raise HTTPException(409, "This ticket has reached its 100-note limit.")
             note_id, timestamp = new_id(), now()
             conn.execute(
-                "INSERT INTO notes(id,ticket_id,author_user_id,text,created_at) VALUES(?,?,?,?,?)",
+                "INSERT INTO notes(id,ticket_id,author_user_id,text,created_at) VALUES(%s,%s,%s,%s,%s)",
                 (note_id, ticket_id, user["id"], payload.text, timestamp),
             )
             # Notes can supply new evidence, but do not silently erase the preceding investigation.
             prior = json.loads(ticket["diagnosis"]) if ticket["diagnosis"] else None
             stale = json.dumps(prior | {"stale": True}, ensure_ascii=False) if prior else None
             conn.execute(
-                "UPDATE tickets SET updated_at=?,diagnosis=? WHERE id=? AND organization_id=?",
+                "UPDATE tickets SET updated_at=%s,diagnosis=%s WHERE id=%s AND organization_id=%s",
                 (timestamp, stale, ticket_id, org),
             )
             _audit(conn, user, "ticket.note_added", "ticket", ticket_id)
         return {"id": note_id, "text": payload.text, "author": user["name"], "created_at": timestamp}
+
+    @api.post("/tickets/{ticket_id}/fix", status_code=201)
+    def publish_fix(ticket_id: str, payload: PublishFix, user: Writer):
+        with db.connect(write=True) as conn:
+            ticket = _ticket_row(conn, user["organization_id"], ticket_id)
+            doc_id = fixes.publish(conn, user, ticket, payload, MAX_DOCS)
+            if ticket["status"] in ("open", "in_progress"):
+                _audit(conn, user, "ticket.status_changed", "ticket", ticket_id, "Resolved with a verified fix")
+            _audit(conn, user, "ticket.fix_published", "ticket", ticket_id, payload.title)
+            _audit(conn, user, "document.created", "document", doc_id, payload.title)
+            return _ticket_detail(conn, user, ticket_id)
 
     @api.post("/tickets/{ticket_id}/analyze")
     def analyze(ticket_id: str, user: Writer):
@@ -779,19 +787,20 @@ def create_app(
         _limit(db, "analyze-user", user["id"], 45, 60)
         with db.connect() as conn:
             ticket = _ticket_detail(conn, user, ticket_id)
-            documents = _docs(conn, org)
+            recent_notes = "\n".join(n["text"][:1000] for n in ticket["notes"][-4:])
+            query = f'{ticket["title"]}\n{ticket["description"]}\n{recent_notes}'[:12000]
+            documents = candidates(conn, org, query, ticket_id)
             revision = _knowledge_revision(conn, org)
-        recent_notes = "\n".join(n["text"][:1000] for n in ticket["notes"][-4:])
-        query = f'{ticket["title"]}\n{ticket["description"]}\n{recent_notes}'[:12000]
         result = _safe_diagnosis(rag.retrieve_and_answer(query, documents), documents)
         with db.connect(write=True) as conn:
             latest = _ticket_row(conn, org, ticket_id)
             if latest["updated_at"] != ticket["updated_at"] or _knowledge_revision(conn, org) != revision:
                 raise HTTPException(409, "The incident or evidence changed. Run the investigation again.")
             conn.execute(
-                "UPDATE tickets SET diagnosis=?,updated_at=? WHERE id=? AND organization_id=?",
+                "UPDATE tickets SET diagnosis=%s,updated_at=%s WHERE id=%s AND organization_id=%s",
                 (json.dumps(result, ensure_ascii=False, allow_nan=False), now(), ticket_id, org),
             )
+            fixes.record_citations(conn, org, ticket_id, result)
             _audit(
                 conn, user, "ticket.analyzed", "ticket", ticket_id,
                 "Insufficient evidence" if result["abstained"] else "Evidence-backed diagnosis",
@@ -807,7 +816,7 @@ def create_app(
             if not row["diagnosis"]:
                 raise HTTPException(409, "Run an investigation before rating its result.")
             conn.execute(
-                """INSERT INTO feedback(id,ticket_id,user_id,rating,comment,created_at) VALUES(?,?,?,?,?,?)
+                """INSERT INTO feedback(id,ticket_id,user_id,rating,comment,created_at) VALUES(%s,%s,%s,%s,%s,%s)
                    ON CONFLICT(ticket_id,user_id) DO UPDATE SET rating=excluded.rating,
                        comment=excluded.comment,created_at=excluded.created_at""",
                 (new_id(), ticket_id, user["id"], payload.rating, payload.comment, timestamp),
@@ -824,13 +833,13 @@ def create_app(
     ):
         # The list UI requests metadata only, then fetches a single authorized document on demand.
         projection = "id,title,source,kind,created_at,updated_at" if summary else "*"
-        filters = ["organization_id=?"]
+        filters = ["organization_id=%s"]
         args = [user["organization_id"]]
         if kind:
-            filters.append("kind=?")
+            filters.append("kind=%s")
             args.append(kind)
         if q and q.strip():
-            filters.append("(instr(lower(title),lower(?))>0 OR instr(lower(source),lower(?))>0)")
+            filters.append("(strpos(lower(title),lower(%s))>0 OR strpos(lower(source),lower(%s))>0)")
             args.extend([q.strip(), q.strip()])
         with db.connect() as conn:
             rows = conn.execute(
@@ -843,21 +852,24 @@ def create_app(
     def create_document(payload: NewDocument, user: Writer):
         doc_id, org, timestamp = new_id(), user["organization_id"], now()
         with db.connect(write=True) as conn:
-            if conn.execute("SELECT count(*) FROM documents WHERE organization_id=?", (org,)).fetchone()[0] >= MAX_DOCS:
+            if conn.execute("SELECT count(*) FROM documents WHERE organization_id=%s", (org,)).fetchone()["count"] >= MAX_DOCS:
                 raise HTTPException(409, "This workspace has reached its 250-document limit.")
             conn.execute(
                 """INSERT INTO documents(id,organization_id,title,content,source,kind,created_at,updated_at)
-                   VALUES(?,?,?,?,?,?,?,?)""",
+                   VALUES(%s,%s,%s,%s,%s,%s,%s,%s)""",
                 (doc_id, org, payload.title, payload.content, payload.source, payload.kind, timestamp, timestamp),
             )
+            index_document(conn, doc_id, payload.title, payload.content)
             _audit(conn, user, "document.created", "document", doc_id, payload.title)
-            return _doc_data(conn.execute("SELECT * FROM documents WHERE id=? AND organization_id=?", (doc_id, org)).fetchone())
+            return _doc_data(conn.execute("SELECT * FROM documents WHERE id=%s AND organization_id=%s", (doc_id, org)).fetchone())
 
     @api.get("/documents/{doc_id}")
     def get_document(doc_id: str, user: Reader):
         with db.connect() as conn:
             row = conn.execute(
-                "SELECT * FROM documents WHERE id=? AND organization_id=?",
+                """SELECT d.*,v.ticket_id AS origin_ticket,u.name AS verified_by
+                   FROM documents d LEFT JOIN verified_fixes v ON v.document_id=d.id
+                   LEFT JOIN users u ON u.id=v.published_by WHERE d.id=%s AND d.organization_id=%s""",
                 (doc_id, user["organization_id"]),
             ).fetchone()
         if row is None:
@@ -868,22 +880,28 @@ def create_app(
     def replace_document(doc_id: str, payload: NewDocument, user: Writer):
         org = user["organization_id"]
         with db.connect(write=True) as conn:
+            if conn.execute(
+                """SELECT 1 FROM verified_fixes v JOIN documents d ON d.id=v.document_id
+                   WHERE d.organization_id=%s AND d.id=%s""", (org, doc_id),
+            ).fetchone():
+                raise HTTPException(409, "Delete the published fix and verify a replacement on its original ticket.")
             changed = conn.execute(
-                """UPDATE documents SET title=?,content=?,source=?,kind=?,updated_at=?
-                   WHERE id=? AND organization_id=?""",
+                """UPDATE documents SET title=%s,content=%s,source=%s,kind=%s,updated_at=%s
+                   WHERE id=%s AND organization_id=%s""",
                 (payload.title, payload.content, payload.source, payload.kind, now(), doc_id, org),
             ).rowcount
             if not changed:
                 raise HTTPException(404, "Document not found.")
+            index_document(conn, doc_id, payload.title, payload.content)
             _clear_stale_diagnoses(conn, org)
             _audit(conn, user, "document.updated", "document", doc_id)
-            return _doc_data(conn.execute("SELECT * FROM documents WHERE id=? AND organization_id=?", (doc_id, org)).fetchone())
+            return _doc_data(conn.execute("SELECT * FROM documents WHERE id=%s AND organization_id=%s", (doc_id, org)).fetchone())
 
     @api.delete("/documents/{doc_id}", status_code=204)
     def delete_document(doc_id: str, user: Writer):
         org = user["organization_id"]
         with db.connect(write=True) as conn:
-            changed = conn.execute("DELETE FROM documents WHERE id=? AND organization_id=?", (doc_id, org)).rowcount
+            changed = conn.execute("DELETE FROM documents WHERE id=%s AND organization_id=%s", (doc_id, org)).rowcount
             if not changed:
                 raise HTTPException(404, "Document not found.")
             _clear_stale_diagnoses(conn, org)
@@ -895,18 +913,18 @@ def create_app(
         org = user["organization_id"]
         _limit(db, "search-user", user["id"], 90, 60)
         with db.connect() as conn:
-            documents = _docs(conn, org)
+            documents = candidates(conn, org, payload.query)
         return _safe_diagnosis(rag.retrieve_and_answer(payload.query, documents), documents)
 
     def _read_audit(conn, org, limit, offset, ticket_id=None):
         sql = """SELECT a.id,u.name AS actor,a.action,a.entity_type,a.entity_id,a.detail,a.created_at
-                 FROM audit_events a JOIN users u ON a.actor_user_id=u.id WHERE a.organization_id=?"""
+                 FROM audit_events a JOIN users u ON a.actor_user_id=u.id WHERE a.organization_id=%s"""
         values = [org]
         if ticket_id is not None:
-            sql += " AND a.entity_type='ticket' AND a.entity_id=?"
+            sql += " AND a.entity_type='ticket' AND a.entity_id=%s"
             values.append(ticket_id)
         return [dict(row) for row in conn.execute(
-            sql + " ORDER BY a.created_at DESC,a.id LIMIT ? OFFSET ?", (*values, limit, offset),
+            sql + " ORDER BY a.created_at DESC,a.id LIMIT %s OFFSET %s", (*values, limit, offset),
         )]
 
     @api.get("/audit")
@@ -922,28 +940,37 @@ def create_app(
     def dashboard(user: Reader):
         org = user["organization_id"]
         with db.connect() as conn:
-            status_counts = {row[0]: row[1] for row in conn.execute(
-                "SELECT status,count(*) FROM tickets WHERE organization_id=? GROUP BY status", (org,),
+            status_counts = {row["status"]: row["count"] for row in conn.execute(
+                "SELECT status,count(*) FROM tickets WHERE organization_id=%s GROUP BY status", (org,),
             )}
-            severity_counts = {row[0]: row[1] for row in conn.execute(
-                "SELECT severity,count(*) FROM tickets WHERE organization_id=? GROUP BY severity", (org,),
+            severity_counts = {row["severity"]: row["count"] for row in conn.execute(
+                "SELECT severity,count(*) FROM tickets WHERE organization_id=%s GROUP BY severity", (org,),
             )}
-            documents = conn.execute("SELECT count(*) FROM documents WHERE organization_id=?", (org,)).fetchone()[0]
+            documents = conn.execute("SELECT count(*) FROM documents WHERE organization_id=%s", (org,)).fetchone()["count"]
             analyzed = conn.execute(
-                "SELECT count(*) FROM tickets WHERE organization_id=? AND diagnosis IS NOT NULL", (org,),
-            ).fetchone()[0]
+                "SELECT count(*) FROM tickets WHERE organization_id=%s AND diagnosis IS NOT NULL", (org,),
+            ).fetchone()["count"]
+            knowledge = fixes.summary(conn, org)
+            next_ticket = conn.execute(
+                """SELECT id, title, severity, status, assignee FROM tickets
+                   WHERE organization_id=%s AND status IN ('open', 'in_progress')
+                   ORDER BY CASE severity WHEN 'critical' THEN 0 WHEN 'high' THEN 1
+                            WHEN 'medium' THEN 2 ELSE 3 END, created_at, id LIMIT 1""",
+                (org,),
+            ).fetchone()
             recent = conn.execute(
-                "SELECT * FROM tickets WHERE organization_id=? ORDER BY updated_at DESC,id LIMIT 6", (org,),
+                "SELECT * FROM tickets WHERE organization_id=%s ORDER BY updated_at DESC,id LIMIT 6", (org,),
             ).fetchall()
-            ratings = {row[0]: row[1] for row in conn.execute(
+            ratings = {row["rating"]: row["count"] for row in conn.execute(
                 """SELECT f.rating,count(*) FROM feedback f JOIN tickets t ON f.ticket_id=t.id
-                   WHERE t.organization_id=? GROUP BY f.rating""", (org,),
+                   WHERE t.organization_id=%s GROUP BY f.rating""", (org,),
             )}
         return {
             "total": sum(status_counts.values()),
             **{status: status_counts.get(status, 0) for status in DASHBOARD_STATUSES},
             "documents": documents, "analyzed": analyzed,
             "by_severity": {level: severity_counts.get(level, 0) for level in ("low", "medium", "high", "critical")},
+            "next_ticket": next_ticket, "fixes": knowledge,
             "recent_tickets": [_ticket_data(row) for row in recent],
             "feedback": {rating: ratings.get(rating, 0) for rating in ("helpful", "not_helpful")},
         }

@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
-import sqlite3
+import psycopg
 from datetime import datetime, timedelta, timezone
 
 from .db import new_id
+from .rag.index import index_document
 
 DOCUMENTS = [
     (
@@ -118,30 +119,32 @@ TICKETS = [
 ]
 
 
-def seed_demo(conn: sqlite3.Connection, organization_id: str, user_id: str) -> None:
+def seed_demo(conn: psycopg.Connection, organization_id: str, user_id: str) -> None:
     base = datetime.now(timezone.utc)
     for i, (title, kind, source, content) in enumerate(DOCUMENTS):
+        doc_id = new_id()
         time = (base - timedelta(days=i + 1)).isoformat(timespec="microseconds")
         conn.execute(
             """INSERT INTO documents (id,organization_id,title,content,source,kind,created_at,updated_at)
-               VALUES(?,?,?,?,?,?,?,?)""",
-            (new_id(), organization_id, title, content, source, kind, time, time),
+               VALUES(%s,%s,%s,%s,%s,%s,%s,%s)""",
+            (doc_id, organization_id, title, content, source, kind, time, time),
         )
+        index_document(conn, doc_id, title, content)
     for i, (title, description, severity, status, assignee) in enumerate(TICKETS):
         time = (base - timedelta(minutes=5 + i * 31)).isoformat(timespec="microseconds")
         ticket_id = new_id()
         conn.execute(
             """INSERT INTO tickets (id,organization_id,title,description,severity,status,assignee,created_at,updated_at)
-               VALUES(?,?,?,?,?,?,?,?,?)""",
+               VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
             (ticket_id, organization_id, title, description, severity, status, assignee, time, time),
         )
         conn.execute(
             """INSERT INTO audit_events (id,organization_id,actor_user_id,action,entity_type,entity_id,detail,created_at)
-               VALUES(?,?,?,?,?,?,?,?)""",
+               VALUES(%s,%s,%s,%s,%s,%s,%s,%s)""",
             (new_id(), organization_id, user_id, "ticket.created", "ticket", ticket_id, "Synthetic demo ticket.", time),
         )
         if i == 0:
             conn.execute(
-                "INSERT INTO notes (id,ticket_id,author_user_id,text,created_at) VALUES(?,?,?,?,?)",
+                "INSERT INTO notes (id,ticket_id,author_user_id,text,created_at) VALUES(%s,%s,%s,%s,%s)",
                 (new_id(), ticket_id, user_id, "Confirmed REDIS_CONN_TIMEOUT in the deployment window. The catalog synthetic check still passes.", time),
             )

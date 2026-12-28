@@ -1,8 +1,12 @@
 import { StrictMode, useEffect, useState, type FormEvent } from 'react'
 import { createRoot } from 'react-dom/client'
 import { api, ApiError, errorMessage, useResource } from './api'
-import { Icon, Mark, ErrorBanner, Field, Loading, Modal, type IconName } from './ui'
-import { Audit, EvidenceSearch, Knowledge, Overview, Tickets, TicketForm } from './pages'
+import { Icon, Mark, Signal, ErrorBanner, Field, Loading, Modal, type IconName } from './ui'
+import { Audit } from './audit'
+import { EvidenceSearch } from './evidence'
+import { Knowledge } from './knowledge'
+import { Tickets, TicketForm } from './tickets'
+import { Overview } from './overview'
 import { WorkspaceSettings } from './settings'
 import { initials, ticketRoute, type User } from './types'
 import './styles.css'
@@ -96,8 +100,8 @@ function App() {
         <div className="topbar-actions"><button className="button global-search" onClick={() => setSearch(true)}><Icon name="search" size={16} /><span>Search evidence</span><kbd>Ctrl K</kbd></button>{canWrite && <button className="button primary" onClick={() => setNewTicket(true)}><Icon name="plus" size={17} /><span>New ticket</span></button>}</div>
       </header>
       <main tabIndex={-1} id="main-content" className={'main ' + p}>
-        {p === 'overview' && <Overview canWrite={canWrite} newTicket={() => setNewTicket(true)} />}
-        {p === 'tickets' && <Tickets canWrite={canWrite} id={current.id} params={current.params} revision={revision} newTicket={() => setNewTicket(true)} announce={announce} />}
+        {p === 'overview' && <Overview demo={user.is_demo} canWrite={canWrite} newTicket={() => setNewTicket(true)} />}
+        {p === 'tickets' && <Tickets demo={user.is_demo} canWrite={canWrite} id={current.id} params={current.params} revision={revision} newTicket={() => setNewTicket(true)} announce={announce} />}
         {p === 'knowledge' && <Knowledge canWrite={canWrite} id={current.id} announce={announce} onSearch={() => setSearch(true)} />}
         {p === 'audit' && <Audit />}
         {p === 'settings' && <WorkspaceSettings user={user} onUser={setUser} announce={announce} />}
@@ -132,11 +136,12 @@ function Auth({ onAuth, initialError, invite }: { onAuth: (user: User) => void; 
   return <main className="auth">
     <section className="auth-story">
       <div className="brand"><Mark /><span>Resolve<small>SUPPORT OPS</small></span></div>
-      <div className="auth-copy"><span className="eyebrow"><span className="accent-dot" /> TECHNICAL SUPPORT WORKSPACE</span><h1>Find the fix.<br />Show your work.</h1><p>Bring tickets, runbooks, and past incidents together. Investigate with evidence and keep the final call in human hands.</p></div>
-      <div className="auth-diagram" aria-hidden="true">
-        <div><Icon name="tickets" /><span>01</span><b>Capture</b><small>Record the symptoms</small></div><Icon name="arrow" /><div><Icon name="layers" /><span>02</span><b>Compare</b><small>Find matching evidence</small></div><Icon name="arrow" /><div><Icon name="target" /><span>03</span><b>Verify</b><small>Act on what holds up</small></div>
+      <div className="auth-copy">
+        <span className="eyebrow">TECHNICAL SUPPORT</span>
+        <h1>From ticket<br />to <em>evidence.</em></h1>
+        <p>Find matching incidents and runbooks, check the source, and record what worked.</p>
       </div>
-      <div className="auth-foot">RESOLVE / EVIDENCE BEFORE ACTION</div>
+      <Signal />
     </section>
     <section className="auth-content">
       <div className="auth-panel">

@@ -2,18 +2,45 @@
 
 Resolve is an evidence-first workspace for technical support teams. Start with a ticket, retrieve relevant runbooks and previous incidents from your own knowledge base, and review a proposed resolution with its sources before acting. If the evidence is weak, Resolve says so.
 
+## Present the product
+
+Open the [seven-slide presentation](docs/Resolve.pdf) or use the [three-minute demo guide](docs/DEMO.md). With dependencies installed, PostgreSQL running and the frontend built, start the isolated demo from the repository root.
+
+```sh
+python demo.py
+```
+
+Open **http://localhost:8010** and choose **Open sample workspace**. This local launcher disables standalone signup and uses a disposable PostgreSQL schema. Use synthetic examples only. Stop with Ctrl+C. For a durable workspace use the regular server below.
+
+## Start here to learn the code
+
+| Follow a ticket | Open |
+| --- | --- |
+| Pick the next ticket | [Overview](frontend/src/overview.tsx) and [queue](frontend/src/tickets.tsx) |
+| See the request and workspace checks | [API](backend/app.py) and [input validation](backend/schemas.py) |
+| Find the stored sources and results | [PostgreSQL tables](backend/schema.sql) and [transactions](backend/db.py) |
+| Index terms and narrow candidates | [Term index](backend/rag/index.py) |
+| Publish and count verified fixes | [Review form](frontend/src/verified-fix.tsx) and [publication logic](backend/fixes.py) |
+| Follow the investigation | [RAG walkthrough](docs/RAG.md) and [pipeline](backend/rag/pipeline.py) |
+| See how citations reach the screen | [Evidence panel](frontend/src/evidence.tsx) |
+| Test a change to ranking | [Synthetic evaluation](backend/rag_eval.py) and [regression tests](tests/test_rag.py) |
+
 ## Try the workflow
 
 1. Open the demo workspace or create an account and your own workspace.
 2. Open a ticket and run an analysis. Inspect the source excerpts before applying a suggested step.
-3. Record the outcome, add a note, and mark the ticket resolved when verified.
+3. Record the outcome. Use **Share verified fix** to publish a reviewed solution and resolve the incident together, or change status without publishing.
 4. Add a runbook, historical incident, or log excerpt to improve future retrieval. Try an unrelated issue to see how Resolve handles missing evidence.
 
-Demo tickets, sources and identities are synthetic. The default analysis runs locally with no API key, paid inference, or source uploads. It retrieves and extracts evidence; it is not a hosted language model and does not execute a fix for you.
+Demo tickets, sources and identities are synthetic. Resolve uses its own Python ranking and extraction code. It quotes workspace sources and leaves every action to the operator. Keep this engine free of external and local LLMs, pretrained embeddings and inference services.
 
 ## Local development
 
-Requires Python 3.12 and Node.js 24. From the repository root:
+Requires Python 3.12, Node.js 24 and PostgreSQL. If the root `.env` already contains a working `DATABASE_URL`, keep it. For a fresh install, use a PostgreSQL administrator to run `createuser --pwprompt resolve_app` and `createdb --owner=resolve_app resolve`. Copy the DATABASE_URL line from [.env.example](.env.example) to `.env` and replace the password placeholder with the URL-encoded password. The process environment takes precedence. Other settings are supplied through the server environment.
+
+On startup, Resolve creates the tables in [backend/schema.sql](backend/schema.sql). See [backend/db.py](backend/db.py) for connections and transactions and [docs/RAG.md](docs/RAG.md) for the retrieval flow.
+
+From the repository root:
 
 ```sh
 python -m venv .venv
@@ -30,30 +57,23 @@ npm ci
 npm run dev
 ```
 
-Open **http://localhost:5173**. Vite proxies `/api` to the backend. Data persists at `data/resolve.sqlite3` unless `RESOLVE_DB` is set. To use synthetic sample data in a local build, set `RESOLVE_DEMO=1` before starting Uvicorn. Use new workspace registration for real data; never paste production secrets into tickets, logs, or documentation.
+Open **http://localhost:5173**. Vite proxies `/api` to the backend. Data persists in PostgreSQL. To use synthetic sample data in a local build, set `RESOLVE_DEMO=1` before starting Uvicorn. Use new workspace registration for real data; never paste production secrets into tickets, logs, or documentation.
 
 ## Production-style local run
 
-Docker Compose builds the SPA and serves it and the API on the same origin. It starts the app as an unprivileged user, binds to loopback by default, and persists SQLite in a named volume.
+From the repository root with the Python environment active, build the frontend and serve it alongside the API. Use this private first run to create the owner account.
 
 ```sh
-# Private loopback bootstrap: temporarily enable account registration.
-RESOLVE_SIGNUP=1 docker compose up --build -d
-curl -fsS http://localhost:8000/api/ready
-# Open http://localhost:8000
-```
-
-Once you create the owner account, run `docker compose up -d` to restore the default closed signup policy. For a **private local demo only**, start with `RESOLVE_DEMO=1 docker compose up --build -d`. Routine `docker compose down` preserves data; **`docker compose down -v` deletes it**.
-
-Without Docker, build with `npm --prefix frontend ci && npm --prefix frontend run build`, then run the same entry point:
-
-```sh
+npm --prefix frontend ci
+npm --prefix frontend run build
 RESOLVE_ENV=production \
 RESOLVE_SIGNUP=1 \
 RESOLVE_PUBLIC_ORIGIN=http://localhost:8000 \
 RESOLVE_STATIC_DIR="$PWD/frontend/dist" \
 uvicorn backend.app:app --host 127.0.0.1 --port 8000 --workers 1
 ```
+
+Open http://localhost:8000 and create the owner account. Stop Uvicorn and restart with `RESOLVE_SIGNUP=0`. Check readiness at http://localhost:8000/api/ready.
 
 ## Connect a ticket source
 
@@ -80,34 +100,15 @@ Workspace owners or admins can generate a single-use invitation for a teammate's
 
 ## Stage before inviting users
 
-- Put an HTTPS reverse proxy in front of the service, set `RESOLVE_PUBLIC_ORIGIN` to the exact public origin, keep the container's internal port private, and leave demo off. The loopback HTTP exception is for local use only. Bootstrap the intended owner on a private or firewalled instance; leave `RESOLVE_SIGNUP=0` once it is created. That prevents new standalone workspaces while keeping invitation redemption available.
-- Use a persistent disk and a single application instance. SQLite WAL is not designed for several replicas sharing a network volume. Choose a server database before horizontal scaling.
-- Make a backup through SQLite's online backup API; do not copy the live database file without accounting for its WAL. Back up off-host and restore into a disposable instance before relying on it. Restoring into production requires an outage and a known-good snapshot.
+- Put an HTTPS reverse proxy in front of the service, set `RESOLVE_PUBLIC_ORIGIN` to the exact public origin, keep the Uvicorn port private, and leave demo off. The loopback HTTP exception is for local use only. Bootstrap the intended owner on a private or firewalled instance; leave `RESOLVE_SIGNUP=0` once it is created. That prevents new standalone workspaces while keeping invitation redemption available.
+- Use a dedicated PostgreSQL database. Keep encrypted backups off-host and test restoration with `pg_dump -Fc` and `pg_restore` against a disposable database. Configure credentials via a PostgreSQL password file or secret manager.
+- Writes currently serialize per schema through a PostgreSQL transaction lock to protect quota checks and intake deduplication. Load-test before increasing traffic.
 - Route liveness to `/api/health` and readiness to `/api/ready`. Restrict access to shared staging, configure proxy request/rate limits and monitoring, and test onboarding, account isolation, and both evidence and abstention under HTTPS.
-- Decide what tickets and logs the organization may ingest, how long to keep them, and who is permitted to see them. Don't share the SQLite volume or backups as demo files. Model integration is opt-in and local; review what ticket and source data you permit it to process.
-
-For online backup from a Compose deployment, run this command directly on the host. The output is a complete SQLite backup to protect like the production database:
-
-```sh
-umask 077
-docker compose exec -T resolve python - <<'PY' > resolve-backup.sqlite3
-import os, shutil, sqlite3, sys, tempfile
-from contextlib import closing
-from pathlib import Path
-
-database = Path(os.environ["RESOLVE_DB"]).resolve()
-source = database.as_uri() + "?mode=ro"
-with tempfile.TemporaryDirectory(dir=database.parent) as folder:
-    snapshot = Path(folder) / "snapshot.sqlite3"
-    with closing(sqlite3.connect(source, uri=True)) as src:
-        with closing(sqlite3.connect(snapshot)) as dst:
-            src.backup(dst)
-    with snapshot.open("rb") as frozen:
-        shutil.copyfileobj(frozen, sys.stdout.buffer)
-PY
-```
+- Decide what tickets and logs the organization may ingest, how long to keep them, and who is permitted to see them. Don't share the PostgreSQL database or backups as demo files.
 
 ## Verification
+
+Use a development DATABASE_URL with permission to create schemas. Each API and browser test creates and removes a unique test schema.
 
 ```sh
 python -m unittest discover -s tests -p 'test*.py' -v
@@ -116,8 +117,6 @@ python -m playwright install chromium
 python tests/e2e.py
 ```
 
-The browser test starts a fresh production-mode service with an isolated SQLite database and the compiled SPA, checks core ticket/knowledge paths and a mobile viewport, and shuts the service down. Set `RESOLVE_CHROMIUM=/path/to/chromium` to use a system browser. CI repeats these checks and builds and probes the container. No deployment is triggered by CI.
+The browser test starts a fresh production-mode service with an isolated PostgreSQL schema and the compiled SPA, checks core ticket/knowledge paths and a mobile viewport, and shuts the service down. Set `RESOLVE_CHROMIUM=/path/to/chromium` to use a system browser. CI repeats these checks. No deployment is triggered by CI.
 
 Run the synthetic retrieval benchmark with `python -m backend.rag_eval`. These fixtures measure retrieval and abstention behavior; they are not evidence of performance on your team's tickets.
-
-To try local inference, run the app directly on the same machine as your local model server. Set `RESOLVE_LOCAL_MODEL_URL` and `RESOLVE_LOCAL_MODEL` to its loopback address and an already installed compatible model. Optional embeddings use `onnxruntime` and `tokenizers` with compatible local `model.onnx` and `tokenizer.json` files in the folder set by `RESOLVE_EMBEDDING_MODEL`. The stock container intentionally ships neither model weights nor an inference server. Read [the retrieval and evaluation notes](docs/RAG.md) for scoring, benchmark fixtures, and model configuration.

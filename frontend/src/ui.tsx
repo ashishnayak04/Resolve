@@ -66,3 +66,16 @@ export function Modal({ title, description, children, onClose, wide }: { title: 
 export function Field({ label, note, children }: { label: string; note?: string; children: ReactNode }) {
   return <label className="field"><span>{label}</span>{children}{note && <small>{note}</small>}</label>
 }
+
+export function Signal() {
+  return <svg className="wave-art" viewBox="0 0 600 300" fill="none" aria-hidden="true" preserveAspectRatio="none">
+    {Array.from({ length: 38 }, (_, i) => (
+      <path key={i} stroke={i % 6 ? 'currentColor' : '#bcffcc'} strokeWidth={i % 6 ? 1 : 1.6}
+        d={`M-10 ${210 + i * 3} C140 ${220 - i * 6} 180 ${345 - i * 5} 302 ${156 + i * 2} S465 ${12 + i * 8} 622 ${76 - i * 3}`} />
+    ))}
+  </svg>
+}
+
+export function PageHead({ label, title, description, action }: { label: string; title: string; description: string; action?: React.ReactNode }) {
+  return <header className="page-head"><div><p className="eyebrow">{label}</p><h1>{title}</h1><p className="page-description">{description}</p></div>{action}</header>
+}

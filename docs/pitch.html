@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Resolve | Product demonstration</title>
+<style>
+@page {size:1280px 720px;margin:0}
+*{box-sizing:border-box}
+body{margin:0;color:#10333a;font:22px/1.45 "Segoe UI",Arial,sans-serif;background:#dbe7e3}
+section{position:relative;overflow:hidden;width:1280px;height:720px;background:#f6f9f7;padding:54px 70px;break-after:page}
+section:last-child{break-after:auto}
+header,footer{display:flex;align-items:center;justify-content:space-between;font:600 15px Consolas,monospace;letter-spacing:.09em;text-transform:uppercase}
+header b{font:700 26px "Segoe UI",sans-serif;letter-spacing:-.04em;text-transform:none}
+header b:before{content:"R";display:inline-grid;place-items:center;background:#185351;color:#bcffcf;border-radius:9px;width:36px;height:36px;margin-right:10px;font-size:22px}
+footer{position:absolute;bottom:36px;left:70px;right:70px;color:#486a6a;font-size:13px}
+h1,h2,h3,p{margin:0}
+h1,h2,h3{line-height:1.04;letter-spacing:-.05em}
+h1{font-size:92px;max-width:1040px;margin:90px 0 30px}
+h2{font-size:61px;max-width:1070px;margin:48px 0 24px}
+h3{font-size:32px;margin:22px 0 14px}
+p{max-width:770px;color:#3b5659}
+em{font-family:Georgia,serif;font-weight:400;letter-spacing:-.055em;color:#147268}
+.dark{background:#10333a;color:white}
+.dark p,.dark footer{color:#c7e0da}
+.dark em,.dark header span{color:#abf6ca}
+.wave{width:760px;height:350px;position:absolute;bottom:-55px;right:-100px;opacity:.6;pointer-events:none}
+.split{display:grid;grid-template-columns:405px 1fr;gap:38px;align-items:center;height:540px}
+.split h2{font-size:55px;margin:0 0 26px}
+.split p{font-size:21px}
+.split p+p{margin-top:20px}
+.product{width:100%;border:1px solid #c6d9d4;border-radius:15px;box-shadow:0 14px 40px #173f3814}
+.strip{display:grid;grid-template-columns:repeat(3,1fr);gap:34px;margin-top:36px}
+.strip article{border-top:2px solid #8cc7b3;padding-top:22px}
+.strip strong{display:block;font-size:54px;line-height:1.1;letter-spacing:-.05em;color:#147268}
+.strip p{font-size:20px}
+.dark .strip strong{color:#abf6ca}
+.dark .strip article{border-color:#487372}
+.capture{position:relative;width:696px;height:503px;overflow:hidden;border-radius:15px;background:white;border:1px solid #cadbd7;box-shadow:0 15px 44px #143a3212}
+.capture img{position:absolute;max-width:none;width:1180px;left:-466px;top:-180px}
+.review{width:408px;height:526px;margin:auto}
+.review img{width:1123px;left:-359px;top:-89px}
+small{display:block;color:#4a706d;margin-top:22px;font-size:16px}
+@media screen{body{display:grid;justify-content:center;gap:20px}}
+@media print{body{print-color-adjust:exact;-webkit-print-color-adjust:exact}}
+</style>
+<section class="dark">
+<header><b>Resolve</b><span>Technical support software</span></header>
+<h1>What if the next ticket<br>came with <em>the last fix?</em></h1>
+<p>Resolve brings a team’s verified fixes into the ticket queue, with a source engineers can check before they act.</p>
+<svg class="wave" viewBox="0 0 600 300" fill="none"></svg>
+<footer>Working product demonstration <span>01 / 07</span></footer>
+</section>
+<section>
+<header><b>Resolve</b><span>The problem</span></header>
+<h2>A scanner fails every 17 minutes.<br>Someone solved it last month.</h2>
+<p>The next engineer sees a new ticket. The explanation might be in a closed incident, a runbook or a colleague’s notes.</p>
+<div class="strip">
+<article><strong>01</strong><h3>Find the signal</h3><p>Search for the exact device error and symptoms across the team’s sources.</p></article>
+<article><strong>02</strong><h3>Check the evidence</h3><p>Read the original passage to see whether the prior fix applies.</p></article>
+<article><strong>03</strong><h3>Record the outcome</h3><p>Keep a verified cause, action and check together for the next incident.</p></article>
+</div><footer>Illustrative support scenario <span>02 / 07</span></footer>
+</section>
+<section>
+<header><b>Resolve</b><span>01 &nbsp; Investigate</span></header>
+<div class="split"><div><h2>Start with the ticket.</h2>
+<p>Open the most urgent active issue, or find a specific report in the queue.</p>
+<p>In the scanner case, the first investigation finds no reliable match for <b>SCAN_PWR_07</b>. Resolve withholds a recommendation.</p>
+</div><img class="product" src="../artifacts/01-overview.png" alt="Resolve overview and live priority queue"></div>
+<footer>Product capture &nbsp; / &nbsp; Synthetic workspace <span>03 / 07</span></footer>
+</section>
+<section>
+<header><b>Resolve</b><span>02 &nbsp; Verify</span></header>
+<div class="split"><div><h2>The engineer decides what to share.</h2>
+<p>In this example, the tablet’s power profile suspended the scanner. The engineer restores the approved profile and checks the connection for 20 minutes.</p>
+<p>Publishing saves the reviewed fields as a source. Team notes stay on the ticket.</p></div>
+<div class="capture review"><img src="../artifacts/07-review.png" alt="Review and publish a verified fix"></div></div>
+<footer>Product capture &nbsp; / &nbsp; Synthetic workspace <span>04 / 07</span></footer>
+</section>
+<section>
+<header><b>Resolve</b><span>03 &nbsp; Reuse</span></header>
+<div class="split"><div><h2>Another tablet.<br><em>Same error.</em></h2>
+<p>On the second ticket, Resolve retrieves the first engineer’s fix. The next engineer can inspect the excerpt and open the original incident.</p>
+<p>The dashboard counts each distinct ticket citing a published fix once.</p>
+<small>A citation measures reuse of evidence. It does not prove that the second issue was resolved.</small></div>
+<div class="capture"><img src="../artifacts/08-reuse.png" alt="Second incident with cited steps and verification"></div></div>
+<footer>Product capture &nbsp; / &nbsp; Synthetic workspace <span>05 / 07</span></footer>
+</section>
+<section>
+<header><b>Resolve</b><span>Engineering evidence</span></header>
+<h2>Every suggested step has a source.</h2>
+<p>PostgreSQL finds matching terms within a workspace. Our Python engine ranks passages by error codes, titles and term weights, then extracts checks directly from the source. No LLM or model API is involved.</p>
+<div class="strip">
+<article><strong>6 of 6</strong><h3>Supported cases</h3><p>The engine returned the expected source and action in the synthetic benchmark.</p></article>
+<article><strong>2 of 2</strong><h3>Unsupported cases</h3><p>The engine withheld a fix on both cases with insufficient evidence.</p></article>
+<article><strong>10</strong><h3>Browser checks</h3><p>Tested flows include workspace isolation, citation review, mobile navigation and verified fix reuse.</p></article>
+</div><footer>Internal tests on synthetic data only &nbsp; / &nbsp; Customer accuracy remains unmeasured <span>06 / 07</span></footer>
+</section>
+<section class="dark">
+<header><b>Resolve</b><span>Proposed pilot</span></header>
+<h2>Can a support team get to a<br>verified action <em>sooner?</em></h2>
+<p>We’re seeking introductions to technical support leads who handle recurring incidents and can evaluate Resolve on approved historical tickets.</p>
+<div class="strip">
+<article><strong>01</strong><h3>Baseline</h3><p>Measure the team’s current time to a verified action on a set of recurring issues.</p></article>
+<article><strong>02</strong><h3>Compare</h3><p>Test unseen tickets against earlier sources. Review wrong matches and missed fixes with engineers.</p></article>
+<article><strong>03</strong><h3>Validate pricing</h3><p>Test whether support leads will pay a recurring workspace subscription for measurable improvement.</p></article>
+</div><footer>Commercial hypothesis &nbsp; / &nbsp; Pilot results pending <span>07 / 07</span></footer>
+</section>
+<script>
+for(let i=0;i<38;i++){
+ const path=document.createElementNS("http://www.w3.org/2000/svg","path")
+ path.setAttribute("d","M-10 "+(210+i*3)+" C140 "+(220-i*6)+" 180 "+(345-i*5)+" 302 "+(156+i*2)+" S465 "+(12+i*8)+" 622 "+(76-i*3))
+ path.setAttribute("stroke",i%6?"#66c9b8":"#bcffcc")
+ document.querySelector(".wave").append(path)
+}
+</script>
+</html>

@@ -128,3 +128,19 @@ class Feedback(BaseModel):
 
 class WorkspaceUpdate(BaseModel):
     name: Name
+
+
+class PublishFix(BaseModel):
+    title: Title
+    cause: Annotated[str, StringConstraints(strip_whitespace=True, min_length=5, max_length=280)]
+    resolution: Annotated[str, StringConstraints(strip_whitespace=True, min_length=12, max_length=280)]
+    verification: Annotated[str, StringConstraints(strip_whitespace=True, min_length=12, max_length=280)]
+    verified: Literal[True]
+    revision: Annotated[str, StringConstraints(min_length=1, max_length=64)]
+
+    @field_validator("title", "cause", "resolution", "verification")
+    @classmethod
+    def single_line(cls, value):
+        if len(value.splitlines()) != 1 or "\x00" in value:
+            raise ValueError("Use one line per field.")
+        return value

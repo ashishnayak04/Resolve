@@ -1,21 +1,14 @@
 from __future__ import annotations
 
 import json
-import os
 import unittest
 from unittest.mock import patch
 
-from backend.rag import _local_pick, retrieve_and_answer, search_documents
+from backend.rag import retrieve_and_answer, search_documents
 from backend.rag_eval import CASES, DOCUMENTS, _doc, benchmark
 
 
 class RetrievalTests(unittest.TestCase):
-    def setUp(self):
-        patcher = patch.dict(os.environ, {"RESOLVE_EMBEDDING_MODEL": "", "RESOLVE_LOCAL_MODEL_URL": "",
-                                          "RESOLVE_LOCAL_MODEL": ""})
-        patcher.start()
-        self.addCleanup(patcher.stop)
-
     def test_retrieval_metrics_and_grounded_resolution(self):
         result = benchmark()
         self.assertEqual(result["correct_source_and_step"], result["supported_tickets"])
@@ -110,30 +103,23 @@ Verification: Verify one staging request. Authorization: Bearer my_test_token
             _doc("older", "Inventory 401", "runbook", large +
                  "Cause: Inventory HTTP 401 indicates expired device credentials.\nResolution: Check expiry timestamps."),
         ]
-        with patch("backend.rag._MAX_CHUNKS", 2):
+        with patch("backend.rag.retrieval._MAX_CHUNKS", 2):
             result = retrieve_and_answer("Inventory 401 device credentials", docs)
         self.assertEqual(result["citations"][0]["id"], "older")
         self.assertIn("Check expiry timestamps.", result["steps"])
 
-    def test_optional_embedding_path_does_not_require_internet(self):
-        with patch.dict(os.environ, {"RESOLVE_EMBEDDING_MODEL": "/nonexistent-resolve-embedding"}):
-            result = retrieve_and_answer(CASES[0][0], DOCUMENTS)
-        self.assertEqual(result["mode"], "lexical-extractive")
+    def test_search_and_investigation_use_no_network(self):
+        with patch("socket.socket.connect", side_effect=AssertionError("Unexpected network access")) as connect:
+            self.assertTrue(search_documents(CASES[0][0], DOCUMENTS))
+            self.assertFalse(retrieve_and_answer(CASES[0][0], DOCUMENTS)["abstained"])
+            connect.assert_not_called()
 
-    def test_local_selection_does_not_accept_text_or_remote_models(self):
-        with patch.dict(os.environ, {"RESOLVE_LOCAL_MODEL_URL": "https://example.com/v1",
-                                     "RESOLVE_LOCAL_MODEL": "installed-model"}):
-            with patch("backend.rag.build_opener") as opener:
-                self.assertIsNone(_local_pick("test", [{"fact": "check evidence"}]))
-                opener.assert_not_called()
-        with patch.dict(os.environ, {"RESOLVE_LOCAL_MODEL_URL": "http://127.0.0.1:11434",
-                                     "RESOLVE_LOCAL_MODEL": "installed-model"}):
-            with patch("backend.rag.build_opener") as opener:
-                response = opener.return_value.open.return_value.__enter__.return_value
-                response.read.return_value = json.dumps({"choices": [{"message": {"content": '{"candidate": 0, "text": "invented advice"}'}}]}).encode()
-                self.assertEqual(_local_pick("test", [{"fact": "check evidence"}]), 0)
-                response.read.return_value = json.dumps({"choices": [{"message": {"content": '{"candidate": 99}'}}]}).encode()
-                self.assertIsNone(_local_pick("test", [{"fact": "check evidence"}]), None)
+    def test_repeatable_extraction(self):
+        for query, *_ in CASES:
+            with self.subTest(query=query):
+                result = retrieve_and_answer(query, DOCUMENTS)
+                self.assertEqual(result["mode"], "lexical-extractive")
+                self.assertEqual(result, retrieve_and_answer(query, DOCUMENTS))
 
     def test_search_caps_results(self):
         self.assertEqual(len(search_documents(CASES[0][0], DOCUMENTS, limit=1)), 1)
