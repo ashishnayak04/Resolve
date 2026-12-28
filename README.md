@@ -1,45 +1,28 @@
 # Resolve
 
-Resolve is an evidence-first workspace for technical support teams. Start with a ticket, retrieve relevant runbooks and previous incidents from your own knowledge base, and review a proposed resolution with its sources before acting. If the evidence is weak, Resolve says so.
+[![Verify Resolve](https://github.com/ashishnayak04/Resolve/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/ashishnayak04/Resolve/actions/workflows/ci.yml)
 
-## Present the product
+**Investigate support incidents with evidence from your own runbooks and past fixes.** Resolve ranks relevant passages, shows the source behind each suggested check and flags cases where the evidence is too weak. The retrieval engine runs locally in Python and PostgreSQL without an LLM or hosted inference API.
 
-Open the [eight-slide presentation](docs/Resolve.pdf) or use the [three-minute demo guide](docs/DEMO.md). With dependencies installed, PostgreSQL running and the frontend built, start the isolated demo from the repository root.
+[Product demo](#product-demo) &nbsp; / &nbsp; [Local setup](#local-development) &nbsp; / &nbsp; [Retrieval architecture](docs/RAG.md) &nbsp; / &nbsp; [Operations](docs/OPERATIONS.md)
 
-```sh
-python demo.py
-```
+## Product demo
 
-Open **http://localhost:8010** and choose **Open sample workspace**. This local launcher disables standalone signup and uses a disposable PostgreSQL schema. Use synthetic examples only. Stop with Ctrl+C. For a durable workspace use the regular server below.
+[![Resolve walkthrough showing a checkout outage, a cited Redis runbook, service dependencies and daily ticket activity](docs/media/walkthrough.gif)](https://github.com/ashishnayak04/Resolve/raw/refs/heads/main/docs/media/resolve.mp4)
 
-## Explore incident intelligence
+**[Full-resolution video](https://github.com/ashishnayak04/Resolve/raw/refs/heads/main/docs/media/resolve.mp4)** &nbsp; 42 seconds, captioned MP4, synthetic data &nbsp; / &nbsp; [Demo guide](docs/DEMO.md) &nbsp; / &nbsp; [Presentation](docs/Resolve.pdf)
 
-Open **Intelligence** for recurring patterns, the knowledge graph, source health and impact. The [reporting guide](docs/INTELLIGENCE.md) explains incident fingerprints, prior outcomes, forecast assumptions and routing. The [connector guide](docs/INTEGRATIONS.md) covers one-way imports, the optional operator bridge and monitoring webhooks.
+The walkthrough starts with a checkout failure after a deployment. An agent checks the cited Redis runbook, records recovery, traces downstream dependencies and reviews ticket activity.
 
-## Start here to learn the code
+## How teams use Resolve
 
-| Follow a ticket | Open |
+| Task | Workflow |
 | --- | --- |
-| Pick the next ticket | [Overview](frontend/src/overview.tsx) and [queue](frontend/src/tickets.tsx) |
-| See the request and workspace checks | [API](backend/app.py) and [input validation](backend/schemas.py) |
-| Find the stored sources and results | [PostgreSQL tables](backend/schema.sql) and [transactions](backend/db.py) |
-| Index terms and narrow candidates | [Term index](backend/rag/index.py) |
-| Publish and count verified fixes | [Review form](frontend/src/verified-fix.tsx) and [publication logic](backend/fixes.py) |
-| Follow the investigation | [RAG walkthrough](docs/RAG.md) and [pipeline](backend/rag/pipeline.py) |
-| See how citations reach the screen | [Evidence panel](frontend/src/evidence.tsx) |
-| Compare incidents and changes | [Fingerprint and timeline](backend/intelligence.py) |
-| Check how metrics are calculated | [Reports](backend/reports.py) |
-| Follow an external alert | [Adapters](backend/connectors.py) and [bridge](backend/bridge.py) |
-| Test a change to ranking | [Synthetic evaluation](backend/rag_eval.py) and [regression tests](tests/test_rag.py) |
-
-## Try the workflow
-
-1. Open the demo workspace or create an account and your own workspace.
-2. Open a ticket and run an analysis. Inspect the source excerpts before applying a suggested step.
-3. Record the outcome. Use **Share verified fix** to publish a reviewed solution and resolve the incident together, or change status without publishing.
-4. Add a runbook, historical incident, or log excerpt to improve future retrieval. Try an unrelated issue to see how Resolve handles missing evidence.
-
-Demo tickets, sources and identities are synthetic. Resolve uses its own Python ranking and extraction code. It quotes workspace sources and leaves every action to the operator. Keep this engine free of external and local LLMs, pretrained embeddings and inference services.
+| Triage | Receive tickets through the queue, webhooks or scheduled imports. Route new incidents by phrase and severity. |
+| Investigate | Compare related incidents, inspect excerpts and follow links back to source documents. |
+| Resolve | Record what worked, how long it took and whether the fix should become reusable guidance. |
+| Prevent repeat incidents | Review recurring patterns, declared dependencies, overdue tickets and gaps in the knowledge base. |
+| Measure outcomes | Explore daily activity, export CSV reports and compare recorded effort with explicit cost assumptions. |
 
 ## Local development
 
@@ -66,77 +49,37 @@ npm run dev
 
 Open **http://localhost:5173**. Vite proxies `/api` to the backend. Data persists in PostgreSQL. To use synthetic sample data in a local build, set `RESOLVE_DEMO=1` before starting Uvicorn. Use new workspace registration for real data; never paste production secrets into tickets, logs, or documentation.
 
-## Production-style local run
+### Run the sample workspace
 
-From the repository root with the Python environment active, build the frontend and serve it alongside the API. Use this private first run to create the owner account.
+With dependencies installed and PostgreSQL configured, run these commands from the repository root.
 
 ```sh
-npm --prefix frontend ci
 npm --prefix frontend run build
-RESOLVE_ENV=production \
-RESOLVE_SIGNUP=1 \
-RESOLVE_PUBLIC_ORIGIN=http://localhost:8000 \
-RESOLVE_STATIC_DIR="$PWD/frontend/dist" \
-uvicorn backend.app:app --host 127.0.0.1 --port 8000 --workers 1
+python demo.py
 ```
 
-Open http://localhost:8000 and create the owner account. Stop Uvicorn and restart with `RESOLVE_SIGNUP=0`. Check readiness at http://localhost:8000/api/ready.
+Open [localhost:8010](http://localhost:8010) and select **Open sample workspace**. The demo uses a disposable PostgreSQL schema with registration disabled. Use synthetic data only. Press Ctrl+C to stop it.
 
-## Connect a ticket source
+## Code map
 
-An owner can create or rotate a workspace intake token in **Workspace settings**. Copy it once into the sending service's secret store. The token only opens tickets in that workspace; it does not grant access to existing tickets, knowledge, or account administration. Rotate it if exposed and revoke it to stop intake.
+| Follow a ticket | Open |
+| --- | --- |
+| Pick the next ticket | [Overview](frontend/src/overview.tsx) and [queue](frontend/src/tickets.tsx) |
+| See the request and workspace checks | [API](backend/app.py) and [input validation](backend/schemas.py) |
+| Find the stored sources and results | [PostgreSQL tables](backend/schema.sql) and [transactions](backend/db.py) |
+| Index terms and narrow candidates | [Term index](backend/rag/index.py) |
+| Publish and count verified fixes | [Review form](frontend/src/verified-fix.tsx) and [publication logic](backend/fixes.py) |
+| Follow the investigation | [RAG walkthrough](docs/RAG.md) and [pipeline](backend/rag/pipeline.py) |
+| See how citations reach the screen | [Evidence panel](frontend/src/evidence.tsx) |
+| Compare incidents and changes | [Fingerprint and timeline](backend/intelligence.py) |
+| Check how metrics are calculated | [Reports](backend/reports.py) |
+| Follow an external alert | [Adapters](backend/connectors.py) and [bridge](backend/bridge.py) |
+| Test a change to ranking | [Synthetic evaluation](backend/rag_eval.py) and [regression tests](tests/test_rag.py) |
 
-Send an HTTPS POST from an authorized connector, monitoring tool, or support relay. Set `RESOLVE_BASE_URL` to your app origin and inject `RESOLVE_INTAKE_TOKEN` from the sender's secret store. Here is a synthetic payload:
+## Documentation
 
-```sh
-curl --fail-with-body -X POST "$RESOLVE_BASE_URL/api/intake/tickets" \
-  -H "Authorization: Bearer $RESOLVE_INTAKE_TOKEN" \
-  -H 'Content-Type: application/json' \
-  --data '{
-    "title": "Synthetic checkout probe failed",
-    "description": "Staging probe recorded HTTP 503 after the configuration rollout.",
-    "severity": "high",
-    "source": "checkout-probe",
-    "external_id": "checkout-probe:staging:evt-184"
-  }'
-```
-
-A new event returns `201`. Retrying the same `external_id` returns `200` and only the original ticket ID with `duplicate: true`. Include the source in the ID to avoid collisions with other senders. No third-party service is contacted by Resolve, and ticket creation does not run a fix automatically.
-
-Workspace owners or admins can generate a single-use invitation for a teammate's exact email and choose a role. Invite links expire after 24 hours; send them privately to the intended person. Only owners can invite admins.
-
-## Stage before inviting users
-
-- Put an HTTPS reverse proxy in front of the service, set `RESOLVE_PUBLIC_ORIGIN` to the exact public origin, keep the Uvicorn port private, and leave demo off. The loopback HTTP exception is for local use only. Bootstrap the intended owner on a private or firewalled instance; leave `RESOLVE_SIGNUP=0` once it is created. That prevents new standalone workspaces while keeping invitation redemption available.
-- Use a dedicated PostgreSQL database. Keep encrypted backups off-host and test restoration with `pg_dump -Fc` and `pg_restore` against a disposable database. Configure credentials via a PostgreSQL password file or secret manager.
-- Writes currently serialize per schema through a PostgreSQL transaction lock to protect quota checks and intake deduplication. Load-test before increasing traffic.
-- Route liveness to `/api/health` and readiness to `/api/ready`. Restrict access to shared staging, configure proxy request/rate limits and monitoring, and test onboarding, account isolation, and both evidence and abstention under HTTPS.
-- Decide what tickets and logs the organization may ingest, how long to keep them, and who is permitted to see them. Don't share the PostgreSQL database or backups as demo files.
-
-## Verification
-
-Use a development DATABASE_URL with permission to create schemas. Each API and browser test creates and removes a unique test schema.
-
-```sh
-python -m unittest discover -s tests -p 'test*.py' -v
-npm --prefix frontend run build
-python -m playwright install chromium
-python tests/e2e.py
-```
-
-The browser test starts a fresh production-mode service with an isolated PostgreSQL schema and the compiled SPA, checks core ticket/knowledge paths and a mobile viewport, and shuts the service down. Set `RESOLVE_CHROMIUM=/path/to/chromium` to use a system browser. CI repeats these checks. No deployment is triggered by CI.
-
-Run the synthetic retrieval benchmark with `python -m backend.rag_eval`. These fixtures measure retrieval and abstention behavior; they are not evidence of performance on your team's tickets.
-
-## Validate a pilot
-
-Use an approved, de-identified JSON file outside version control. Run `python -m backend.evaluate private.json` locally. Each case sees only sources available before it opened. Include unsupported incidents with a null expected_id. Use the original source revision available at the time. The following example is synthetic.
-
-```json
-{
-  "documents": [{"id":"db","title":"Postgres pool timeout","kind":"runbook","content":"Cause: Database pool exhaustion.\nResolution: Release idle connections.","available_at":"2026-01-01T00:00:00Z"}],
-  "cases": [{"query":"PostgreSQL pool timeout","opened_at":"2026-02-01T00:00:00Z","expected_id":"db","baseline_minutes":35,"assisted_minutes":28}]
-}
-```
-
-Have reviewers label expected sources before replay. Report supported hits, unsupported abstentions and incorrect recommendations separately. Optional paired durations must come from actual comparable observations. Median differences alone cannot establish causation. Keep the pilot sample, time window and limitations visible alongside any results.
+- [Incident analysis and reporting](docs/INTELLIGENCE.md) covers routing, dependency paths, forecasts and metrics.
+- [Integrations](docs/INTEGRATIONS.md) describes provider formats, import limits and scheduled polling.
+- [Operations](docs/OPERATIONS.md) covers deployment, intake credentials, backups and staging checks.
+- [Pilot evaluation](docs/PILOT.md) explains how to measure retrieval quality against historical cases.
+- [Contributing](CONTRIBUTING.md) includes development conventions and verification commands.
